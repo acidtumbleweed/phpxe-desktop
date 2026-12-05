@@ -319,7 +319,7 @@ From another PHP program, `Phpxe\Desktop\LocalApi` finds the app and sends the s
 use Phpxe\Desktop\LocalApi;
 
 $agent = LocalApi::Find('dev.xe.agent');        // null when it isn't running
-$reply = $agent?->Post('/v1/messages', ['task' => 'caption', 'input' => '…']);
+$reply = $agent?->Post('/v1/chat', [...], ["X-My-App-Key: $key"]);   // extra headers of your own
 foreach (LocalApi::Running() as $app) echo "$app->name $app->url\n";
 ```
 

@@ -54,28 +54,30 @@ final class LocalApi
         return ($_SERVER['PHPXE_LOCAL_API'] ?? '') === '1';
     }
 
-    public function Get(string $path, array $query = []): mixed
+    public function Get(string $path, array $query = [], array $headers = []): mixed
     {
-        return $this->Request('GET', $path . ($query === [] ? '' : '?' . http_build_query($query)));
+        return $this->Request('GET', $path . ($query === [] ? '' : '?' . http_build_query($query)), null, 600, $headers);
     }
 
-    public function Post(string $path, mixed $body = null): mixed
+    public function Post(string $path, mixed $body = null, array $headers = []): mixed
     {
-        return $this->Request('POST', $path, $body);
+        return $this->Request('POST', $path, $body, 600, $headers);
     }
 
     /**
-     * One request; a JSON answer comes back decoded, anything else as text. Throws DesktopException when the app
-     * can't be reached or answers 4xx/5xx (the message is its `error`, else the status).
+     * One request; a JSON answer comes back decoded, anything else as text. $headers: more of your own
+     * (["X-My-Key: …"]). Throws DesktopException when the app can't be reached or answers 4xx/5xx (the message is its
+     * `error`, else the status; `code` = the status, `answer` = the decoded body).
      */
-    public function Request(string $method, string $path, mixed $body = null, float $timeout = 600): mixed
+    public function Request(string $method, string $path, mixed $body = null, float $timeout = 600, array $headers = []): mixed
     {
         $allowed = false;
         foreach ($this->paths as $p)
             $allowed = $allowed || str_starts_with($path, $p);
         if (!$allowed)
             throw new DesktopException("$this->name doesn't offer $path (only " . implode(', ', $this->paths) . ').');
-        $headers = ["X-Phpxe-Secret: $this->secret", 'Accept: application/json'];
+        $headers = array_merge(["X-Phpxe-Secret: $this->secret", 'Accept: application/json'],
+            array_filter($headers, fn($h) => is_string($h) && !preg_match('/[\r\n]/', $h) && stripos($h, 'x-phpxe-secret:') !== 0));
         $content = '';
         if ($body !== null) {
             $content = json_encode($body, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
@@ -99,7 +101,7 @@ final class LocalApi
         $data = $json ? json_decode($text, true) : $text;
         if ($status >= 400) {
             $error = is_array($data) ? ($data['error']['message'] ?? $data['error'] ?? null) : null;
-            throw new DesktopException(is_string($error) ? $error : "$this->name answered $status.", $status);
+            throw new DesktopException(is_string($error) ? $error : "$this->name answered $status.", $status, $data);
         }
         return $data;
     }
