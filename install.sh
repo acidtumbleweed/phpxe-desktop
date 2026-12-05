@@ -26,7 +26,10 @@ repo=acidtumbleweed/phpxe-desktop
 market_repo=acidtumbleweed/xe-market
 # xe-market's publisher keys (main, backup): its download must be signed by one of them (or by a key one vouches for).
 # These are pinned in xe-market's own settings too, so it trusts its own updates from the same publisher.
-market_keys=()
+market_keys=(
+  a691a0359ebc16447cc4d515aaae7cdacd975dac9879ca2dcb6aca55b680cb65  # main
+  262f6be98880bbfe4cb7989ef591baaf91a5d389d44825935d228fd8b6aaec9b  # backup (kept offline)
+)
 
 tag=
 dev=ask
