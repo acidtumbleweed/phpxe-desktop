@@ -44,7 +44,7 @@ curl -fsSL https://raw.githubusercontent.com/acidtumbleweed/phpxe-desktop/main/i
    (~/.local/bin, its installer checked) and Rust (rustup, just for you).
 
 Options: `--dev`/`--no-dev`, `--no-market`, `--no-deps` (say what's missing instead of installing packages),
-`--version v0.3.1`, `--system` (the command for everyone, /usr/local/bin), `--yes` (no questions). Running it again
+`--version v0.4.0`, `--system` (the command for everyone, /usr/local/bin), `--yes` (no questions). Running it again
 updates phpxe-desktop and xe-market. A downloaded `phpxe-desktop` file run with no command offers `setup` too.
 
 | Command | |
