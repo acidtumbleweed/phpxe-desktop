@@ -95,6 +95,11 @@ pub fn token() -> String {
     hex::encode(b)
 }
 
+/// A path under the app's code (a folder, or a phar:// URL that Path::join would still treat as a path).
+pub fn join(code: &Path, rel: &str) -> String {
+    format!("{}/{}", code.to_string_lossy().trim_end_matches('/'), rel.trim_start_matches("./").trim_start_matches('/'))
+}
+
 /// Writes the router and the PHP library where PHP can read them: `<cache>/run/`.
 pub fn support_files(places: &Places) -> Result<(PathBuf, PathBuf)> {
     let dir = places.cache.join("run");
@@ -126,12 +131,12 @@ pub fn environment(m: &Manifest, places: &Places, token: &str, opts: &Options) -
         ("PHPXE_APP_ID".into(), m.id.clone()),
         ("PHPXE_APP_VERSION".into(), places.version.clone()),
         ("PHPXE_APP_HASH".into(), places.hash.clone()),
-        ("PHPXE_APP_ROOT".into(), places.app.to_string_lossy().into()),
+        ("PHPXE_APP_ROOT".into(), places.code.to_string_lossy().into()),
         ("PHPXE_DATA".into(), places.data.to_string_lossy().into()),
         ("PHPXE_CACHE".into(), places.cache.to_string_lossy().into()),
         ("PHPXE_ARGS".into(), serde_json::to_string(&opts.args).unwrap_or_else(|_| "[]".into())),
-        ("PHPXE_DOCROOT".into(), places.app.join(&m.docroot).to_string_lossy().into()),
-        ("PHPXE_ENTRY".into(), places.app.join(&m.entry).to_string_lossy().into()),
+        ("PHPXE_DOCROOT".into(), join(&places.code, &m.docroot)),
+        ("PHPXE_ENTRY".into(), join(&places.code, &m.entry)),
     ];
     let mounts: serde_json::Map<String, serde_json::Value> =
         m.mounts.iter().map(|(k, v)| (k.clone(), serde_json::Value::String(places.expand(v)))).collect();
@@ -156,7 +161,7 @@ pub fn folders(m: &Manifest, places: &Places) -> Result<()> {
 pub fn start(php: &Php, m: &Manifest, places: &Places, opts: &Options) -> Result<Server> {
     folders(m, places)?;
     let (router, lib) = support_files(places)?;
-    if !places.app.join(&m.entry).is_file() {
+    if places.code == places.app && !places.app.join(&m.entry).is_file() {
         bail!("the app's entry {} doesn't exist", m.entry);
     }
     let token = token();
@@ -171,7 +176,9 @@ pub fn start(php: &Php, m: &Manifest, places: &Places, opts: &Options) -> Result
         for (k, v) in &m.php.ini {
             c.arg("-d").arg(format!("{k}={v}"));
         }
-        c.arg("-S").arg(format!("127.0.0.1:{port}")).arg("-t").arg(places.app.join(&m.docroot)).arg(&router);
+        // A packed app's docroot is inside its phar: the router serves it, so -t only needs a real folder.
+        let docroot = if places.app.join(&m.docroot).is_dir() { places.app.join(&m.docroot) } else { places.app.clone() };
+        c.arg("-S").arg(format!("127.0.0.1:{port}")).arg("-t").arg(docroot).arg(&router);
         c.current_dir(&places.app);
         for (k, v) in environment(m, places, &token, opts) {
             c.env(k, v);

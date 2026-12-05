@@ -26,6 +26,7 @@ pub fn launch(l: Launch) -> Result<()> {
     let m = l.manifest;
     let mut places = Places::for_app(&m, l.app_dir);
     places.hash = l.hash;
+    places.packed();
     let control = control_path(&m.id, l.dev)?;
     if !l.dev && m.single_instance && app::activate_running(&control, &l.args) {
         std::process::exit(0);
@@ -123,8 +124,9 @@ pub fn app_main(p: Payload, args: Vec<String>) -> Result<()> {
     }
     let mut places = Places::for_app(&m, dir.join("app"));
     places.hash = p.hash[..16].to_string();
+    places.packed();
     if has("--where") {
-        println!("data:  {}\ncache: {}\napp:   {}", places.data.display(), places.cache.display(), places.app.display());
+        println!("data:  {}\ncache: {}\napp:   {}", places.data.display(), places.cache.display(), places.code.display());
         if let Some(i) = install::installed(&m) {
             println!("installed: {} ({})", i.file.display(), if i.system { "for everyone" } else { "for you" });
         }

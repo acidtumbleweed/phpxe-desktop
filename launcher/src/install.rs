@@ -264,7 +264,13 @@ pub fn dialog_child(args: &[String]) -> Option<i32> {
 fn hook(m: &Manifest, app: &Places, php: &Php, script: &str, when: &str) {
     let _ = server::folders(m, app);
     let mut c = php.command();
-    c.arg(app.app.join(script)).current_dir(&app.app);
+    if app.code == app.app {
+        c.arg(app.app.join(script));
+    } else {
+        // Inside a packed app's phar: PHP can't start a phar:// script by name, but it can require one.
+        c.arg("-r").arg("require $argv[1];").arg(server::join(&app.code, script));
+    }
+    c.current_dir(&app.app);
     let opts = server::Options { dev: false, control: PathBuf::new(), args: vec![] };
     for (k, v) in server::environment(m, app, "", &opts) {
         c.env(k, v);

@@ -53,7 +53,7 @@ $serve = static function (string $file): bool {
         'txt' => 'text/plain; charset=utf-8', 'wasm' => 'application/wasm', 'xml' => 'application/xml', 'zip' => 'application/zip',
     ];
     $ext = strtolower(pathinfo($file, PATHINFO_EXTENSION));
-    header('Content-Type: ' . ($types[$ext] ?? (function_exists('mime_content_type') ? (mime_content_type($file) ?: 'application/octet-stream') : 'application/octet-stream')));
+    header('Content-Type: ' . ($types[$ext] ?? (function_exists('mime_content_type') ? (@mime_content_type($file) ?: 'application/octet-stream') : 'application/octet-stream')));
     header('Content-Length: ' . filesize($file));
     header('Cache-Control: no-cache');
     readfile($file);
@@ -78,15 +78,27 @@ foreach ((array)json_decode((string)getenv('PHPXE_MOUNTS'), true) as $prefix => 
 
 // The docroot's own files (not its PHP: that's the app's to run).
 $docroot = (string)getenv('PHPXE_DOCROOT');
-$file = realpath($docroot . $path);
-if ($file !== false && is_file($file) && str_starts_with($file, realpath($docroot) . DIRECTORY_SEPARATOR) && !preg_match('/\.php\d?$/i', $file))
-    return $serve($file);
+if (str_starts_with($docroot, 'phar://'))
+{
+    // A packed app: realpath() knows nothing of phars, so no segment may be "." or "..".
+    $clean = !preg_match('~(^|/)\.{1,2}(/|$)|\\\\|\x00~', $path);
+    $file = $clean ? $docroot . $path : false;
+    if ($file !== false && $path !== '/' && is_file($file) && !preg_match('/\.php\d?$/i', $file))
+        return $serve($file);
+}
+else
+{
+    $file = realpath($docroot . $path);
+    if ($file !== false && is_file($file) && str_starts_with($file, realpath($docroot) . DIRECTORY_SEPARATOR) && !preg_match('/\.php\d?$/i', $file))
+        return $serve($file);
+}
 
 // The app's front controller, as if it were the router.
 $entry = (string)getenv('PHPXE_ENTRY');
 $_SERVER['SCRIPT_FILENAME'] = $entry;
 $_SERVER['SCRIPT_NAME'] = $_SERVER['PHP_SELF'] = '/' . basename($entry);
-chdir(dirname($entry));
-unset($token, $host, $given, $query, $serve, $prefix, $folder, $base, $file, $docroot);
+if (!str_starts_with($entry, 'phar://'))
+    chdir(dirname($entry)); // a packed app keeps the folder it was started in (PHP can't chdir into a phar)
+unset($token, $host, $given, $query, $serve, $prefix, $folder, $base, $file, $docroot, $clean);
 $phpxeResult = require $entry;
 return $phpxeResult === false ? false : true;

@@ -19,6 +19,8 @@ pub struct BuildOptions {
     pub runtime: Option<String>,
     pub out: Option<PathBuf>,
     pub skip_before: bool,
+    /// none | strip | pack (else the manifest's build.protect, else none).
+    pub protect: Option<String>,
 }
 
 pub struct Built {
@@ -27,6 +29,7 @@ pub struct Built {
     pub files: usize,
     pub runtime: Option<RuntimeInfo>,
     pub mode: String,
+    pub protect: String,
 }
 
 pub fn build(dir: &Path, opts: &BuildOptions) -> Result<Built> {
@@ -34,6 +37,10 @@ pub fn build(dir: &Path, opts: &BuildOptions) -> Result<Built> {
     let mode = opts.mode.clone().unwrap_or_else(|| m.build.mode.clone());
     if !matches!(mode.as_str(), "bundled" | "system") {
         bail!("--mode is bundled or system");
+    }
+    let protect = opts.protect.clone().or(m.build.protect.clone()).unwrap_or_else(|| "none".into());
+    if !PROTECT.contains(&protect.as_str()) {
+        bail!("protect is one of {} (not \"{protect}\")", PROTECT.join(", "));
     }
     if !opts.skip_before {
         for cmd in &m.build.before {
@@ -74,19 +81,33 @@ pub fn build(dir: &Path, opts: &BuildOptions) -> Result<Built> {
     excludes.extend(m.build.exclude.iter().cloned());
     let out_abs = fs::canonicalize(out.parent().unwrap_or(dir)).unwrap_or_default().join(out.file_name().unwrap_or_default());
 
+    let mut files = Vec::new();
+    walk(dir, dir, &excludes, &mut files)?;
+    files.retain(|f| fs::canonicalize(f).ok().as_ref() != Some(&out_abs));
+    let count = files.len();
+
+    // Protected builds package a staged copy: stripped, and/or packed into app.phar.
+    let staged;
+    let (src_dir, files) = if protect == "none" {
+        (dir.to_path_buf(), files)
+    } else {
+        let php = match &rt {
+            Some((rt_dir, _, _)) => runtime::bundled(rt_dir)?,
+            None => runtime::system_for(&m.php).context("protecting the code needs PHP (with phar for pack)")?,
+        };
+        staged = TempDir::new("protect")?;
+        protect_code(dir, &files, &staged.0, &m, &php, &protect)?;
+        let mut staged_files = Vec::new();
+        walk(&staged.0, &staged.0, &[], &mut staged_files)?;
+        (staged.0.clone(), staged_files)
+    };
+
     let mut zip_bytes = Cursor::new(Vec::new());
-    let mut count = 0;
     {
         let mut z = zip::ZipWriter::new(&mut zip_bytes);
-        let mut files = Vec::new();
-        walk(dir, dir, &excludes, &mut files)?;
         for f in files {
-            if fs::canonicalize(&f).ok().as_ref() == Some(&out_abs) {
-                continue;
-            }
-            let rel = f.strip_prefix(dir)?.to_string_lossy().replace('\\', "/");
+            let rel = f.strip_prefix(&src_dir)?.to_string_lossy().replace('\\', "/");
             add_file(&mut z, &f, &format!("app/{rel}"))?;
-            count += 1;
         }
         if let Some((rt_dir, _, _)) = &rt {
             let mut files = Vec::new();
@@ -100,7 +121,72 @@ pub fn build(dir: &Path, opts: &BuildOptions) -> Result<Built> {
     }
     let launcher = payload::launcher_bytes(&std::env::current_exe()?)?;
     payload::write(&out, &launcher, zip_bytes.get_ref())?;
-    Ok(Built { size: fs::metadata(&out)?.len(), file: out, files: count, runtime: rt.map(|(_, i, _)| i), mode })
+    Ok(Built { size: fs::metadata(&out)?.len(), file: out, files: count, runtime: rt.map(|(_, i, _)| i), mode, protect })
+}
+
+/// The ways a build can carry the app's code (manifest build.protect, --protect).
+pub const PROTECT: &[&str] = &["none", "strip", "pack"];
+
+const PROTECT_PHP: &str = include_str!("../assets/protect.php");
+
+/// Copies the app's files into `to`, then strips their PHP and (pack) moves them into app.phar with the app's own PHP.
+/// The manifest and the icon stay files (the launcher reads them); a packed manifest asks for phar (and zlib).
+fn protect_code(dir: &Path, files: &[PathBuf], to: &Path, m: &Manifest, php: &runtime::Php, protect: &str) -> Result<()> {
+    for f in files {
+        let dest = to.join(f.strip_prefix(dir)?);
+        if let Some(d) = dest.parent() {
+            fs::create_dir_all(d)?;
+        }
+        fs::copy(f, &dest).with_context(|| format!("can't copy {}", f.display()))?;
+    }
+    let script = to.with_extension("protect.php");
+    fs::write(&script, PROTECT_PHP)?;
+    let mut keep = vec![crate::manifest::FILE.to_string()];
+    if let Some(icon) = &m.window.icon {
+        keep.push(icon.trim_start_matches("./").to_string());
+    }
+    let phar = if protect == "pack" { to.join(crate::manifest::PACKED).to_string_lossy().to_string() } else { String::new() };
+    let out = php
+        .command()
+        .arg("-d")
+        .arg("phar.readonly=0")
+        .arg(&script)
+        .arg(to)
+        .arg(if protect == "none" { "0" } else { "1" })
+        .arg(&phar)
+        .args(&keep)
+        .output()
+        .context("can't run PHP to protect the code")?;
+    let _ = fs::remove_file(&script);
+    if !out.status.success() {
+        bail!("protecting the code failed: {}", String::from_utf8_lossy(&out.stderr).trim());
+    }
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).context("protecting the code gave no report")?;
+    if protect == "pack" {
+        // The phar needs these wherever the app runs: checked like any other extension the app asks for.
+        let path = to.join(crate::manifest::FILE);
+        let mut json: serde_json::Value = serde_json::from_str(&fs::read_to_string(&path)?)?;
+        let mut need = vec!["phar"];
+        if report["compressed"].as_bool() == Some(true) {
+            need.push("zlib");
+        }
+        let php_cfg = json.as_object_mut().context("phpxe-desktop.json isn't an object")?.entry("php").or_insert(serde_json::json!({}));
+        let exts = php_cfg.as_object_mut().context("\"php\" isn't an object")?.entry("extensions").or_insert(serde_json::json!([]));
+        if let Some(list) = exts.as_array_mut() {
+            for e in need {
+                if !list.iter().any(|x| x.as_str().map(|s| s.eq_ignore_ascii_case(e)).unwrap_or(false)) {
+                    list.push(serde_json::Value::String(e.into()));
+                }
+            }
+        }
+        fs::write(&path, serde_json::to_string_pretty(&json)?)?;
+        // The packed PHP must load with the PHP the app will get (checked again at launch).
+        if let Some(problem) = php.problems(&crate::manifest::Manifest::parse(&fs::read_to_string(&path)?)?.php).first() {
+            bail!("the packed app can't run with this PHP: {problem}");
+        }
+    }
+    eprintln!("Protected ({protect}): {}", report);
+    Ok(())
 }
 
 fn resolve(dir: &Path, p: &str) -> String {

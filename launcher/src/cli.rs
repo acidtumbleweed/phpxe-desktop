@@ -4,7 +4,7 @@ use crate::launch::{self, Launch};
 use crate::manifest::{self, Manifest};
 use crate::package::{self, BuildOptions};
 use crate::runtime::{self, SystemRuntime};
-use crate::{app::UserEvent, pack, payload, setup, version};
+use crate::{app::UserEvent, pack, payload, setup, sign, version};
 use anyhow::{Context, Result, bail};
 use std::collections::BTreeMap;
 use std::fs;
@@ -23,8 +23,18 @@ Making an app
   phpxe-desktop run [folder]  Run it while you work on it: reloads when files change,
                               F12 opens the inspector
   phpxe-desktop build [folder] [--mode bundled|system] [--runtime <php>] [-o <file>]
-                              The whole app as one executable file (dist/<name>)
+                    [--protect none|strip|pack] [--sign <key file>|env]
+                              The whole app as one executable file (dist/<name>); --protect
+                              strips the PHP or packs it into a phar, --sign writes <file>.sig
   phpxe-desktop inspect <file>  What a built file holds
+
+Signing (so people can check a download is yours and unchanged)
+  phpxe-desktop key new [file]    A signing key (default ~/.config/phpxe-desktop/signing.key) and
+                                  its public key (<file>.pub, the one you publish)
+  phpxe-desktop key public [file] The public key of a signing key
+  phpxe-desktop sign <file> [--key <key file>|env]
+                                  Writes <file>.sig (env = $PHPXE_SIGNING_KEY, for CI)
+  phpxe-desktop verify <file> --public <hex> [--sig <file.sig>]
 
 PHP
   phpxe-desktop runtime list           The PHPs apps can use
@@ -67,6 +77,9 @@ pub fn main(args: Vec<String>) -> Result<()> {
         ["build", rest @ ..] => build(rest)?,
         ["inspect", file] => inspect(Path::new(file))?,
         ["runtime", rest @ ..] => runtime_cmd(rest)?,
+        ["key", rest @ ..] => key_cmd(rest)?,
+        ["sign", rest @ ..] => sign_cmd(rest)?,
+        ["verify", rest @ ..] => verify_cmd(rest)?,
         ["doctor", rest @ ..] => doctor(rest)?,
         [other, ..] => bail!("there's no command \"{other}\"\n\n{HELP}"),
     }
@@ -358,12 +371,19 @@ fn build(args: &[&str]) -> Result<()> {
             runtime: opts.get("runtime").cloned(),
             out: opts.get("o").or(opts.get("out")).map(PathBuf::from),
             skip_before: opts.contains_key("skip-before"),
+            protect: opts.get("protect").cloned(),
         },
     )?;
     let php = match &built.runtime {
         Some(r) => format!("PHP {} ({}) inside", r.version, r.kind),
         None => "uses this computer's PHP (phpxe-desktop runtime list)".into(),
     };
+    let php = if built.protect == "none" { php } else { format!("{php}, code: {}", built.protect) };
+    if let Some(source) = opts.get("sign") {
+        let key = sign::load(source)?;
+        let sig = sign::sign(&built.file, &key)?;
+        eprintln!("Signed: {} (public key {})", sig.display(), sign::public_of(&key));
+    }
     println!(
         "Built {} ({:.1} MB, {} files, {}).\n\nRun it:      {}\nInstall it:  {} --install",
         built.file.display(),
@@ -379,6 +399,44 @@ fn build(args: &[&str]) -> Result<()> {
             if m.php.version.is_empty() { "of any version".to_string() } else { m.php.version }
         });
     }
+    Ok(())
+}
+
+fn key_cmd(args: &[&str]) -> Result<()> {
+    let (pos, _) = parse(args, &[])?;
+    let file = |p: Option<&&str>| p.map(|f| PathBuf::from(package::expand_home(f))).unwrap_or_else(sign::default_key_file);
+    match pos.as_slice() {
+        ["new", rest @ ..] => {
+            let f = file(rest.first());
+            let public = sign::new_key(&f)?;
+            println!("Your signing key: {} (keep it secret and backed up: a lost key can't sign updates)", f.display());
+            println!("Its public key:   {public}\n                  (also in {})", f.with_extension("pub").display());
+        }
+        ["public", rest @ ..] => println!("{}", sign::public_of(&sign::load(&file(rest.first()).to_string_lossy())?)),
+        _ => bail!("phpxe-desktop key new [file] | key public [file]"),
+    }
+    Ok(())
+}
+
+fn sign_cmd(args: &[&str]) -> Result<()> {
+    let (pos, opts) = parse(args, &[])?;
+    let [file] = pos.as_slice() else { bail!("phpxe-desktop sign <file> [--key <key file>|env]") };
+    let source = opts.get("key").cloned().unwrap_or_else(|| {
+        if std::env::var_os(sign::ENV).is_some() { "env".into() } else { sign::default_key_file().to_string_lossy().into() }
+    });
+    let key = sign::load(&source)?;
+    let sig = sign::sign(Path::new(file), &key)?;
+    println!("Signed: {} (public key {})", sig.display(), sign::public_of(&key));
+    Ok(())
+}
+
+fn verify_cmd(args: &[&str]) -> Result<()> {
+    let (pos, opts) = parse(args, &[])?;
+    let [file] = pos.as_slice() else { bail!("phpxe-desktop verify <file> --public <hex> [--sig <file.sig>]") };
+    let public = opts.get("public").context("--public <the publisher's public key, hex>")?;
+    let sig = opts.get("sig").map(PathBuf::from).unwrap_or_else(|| sign::sig_path(Path::new(file)));
+    sign::verify(Path::new(file), &sig, public)?;
+    println!("OK: {file} is signed by {public} and unchanged.");
     Ok(())
 }
 

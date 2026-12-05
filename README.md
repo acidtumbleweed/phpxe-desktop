@@ -97,6 +97,7 @@ An app is a folder with a `phpxe-desktop.json`:
 | `build.mode` | `bundled` (PHP inside the file) or `system` (this computer's PHP, from the runtime config). |
 | `build.runtime` | The PHP to bundle: a runtime name, a folder, a `.tar.gz`, or a php binary. By default, the newest stored runtime that fits. |
 | `build.before` | Commands run in the app folder before packaging. |
+| `build.protect` | How the code is carried: `none` (default), `strip` or `pack`. See [Protecting the code](#protecting-the-code). |
 | `build.exclude` | Left out of the package, gitignore-style: `tests/` is a folder anywhere, `*.md` a name anywhere, `docs/*.pdf` or `storage/**` a path from the root. `.git/`, `dist/`, `node_modules/` are always left out. |
 | `dev.watch`, `dev.run`, `dev.ignore` | For `run`: what to watch (default: everything except `vendor/`, `build/`, `storage/` and the like), commands to run on a change, and what not to watch. |
 | `install.*` | `prompt` (offer to install on the first run), `command` (the name in `~/.local/bin`), `categories`, `mimeTypes` (types it opens), `types` (its own types), `openUrl` (where a file it's asked to open goes: `{path}` is the file, URL-encoded), `afterInstall` and `beforeUninstall` (PHP scripts in the app, run with its environment and `PHPXE_HOOK`). |
@@ -105,6 +106,7 @@ An app is a folder with a `phpxe-desktop.json`:
 
 ```bash
 phpxe-desktop build [folder] [--mode bundled|system] [--runtime <php>] [-o <file>] [--skip-before]
+                     [--protect none|strip|pack] [--sign <key file>|env]
 phpxe-desktop inspect dist/notes
 ```
 
@@ -153,6 +155,50 @@ phpxe-desktop runtime default php8.3
 Each app gets the default runtime when it fits, and otherwise the newest runtime that fits. The user's file is read
 over the system's, and `$PHPXE_RUNTIMES` replaces both. With no config at all, `php` on the PATH is used. When nothing
 fits, the app says what it needs and how to add it.
+
+### Protecting the code
+
+Anything that runs on someone's computer can be read by them in the end: these make that take effort, and make sure
+what people run is what you built.
+
+| `build.protect` | What the file carries |
+|---|---|
+| `none` | The app's files as they are. When the app starts they're unpacked into `~/.cache/<id>/versions/<hash>/`. |
+| `strip` | Every PHP file without comments and layout (`php -w`): the same code, much less readable. Error messages then point at line 1. |
+| `pack` | Stripped, and every file (PHP, templates, CSS, images…) in one gzip-compressed phar, `app/app.phar`, which PHP runs in place: no source files are ever written to disk. Only `phpxe-desktop.json` and the icon stay beside it. |
+
+`pack` builds the phar with the PHP the app is built for (the bundled runtime, or this computer's for `--mode
+system`), which needs the `phar` extension, and adds `phar` (and `zlib`) to the packaged app's `php.extensions`, so
+a PHP without them is refused at start like any other missing extension. Code inside a phar has a few rules:
+
+- `realpath()`, `chdir()` and `glob()` don't work on paths inside it (`is_file()`, `file_get_contents()`,
+  `scandir()`, `require` do). Use them only on the user's files, not the app's own.
+- The app's folder (`PHPXE_APP_ROOT`, `{app}`) is `phar://…/app.phar`, so it can't be written to (it never could be).
+- PHP can't start a script inside a phar by name: install hooks are `require`d (done for you); an app that runs its
+  own scripts with `php <file>` should run `php -r 'require $argv[1];' <file>` instead, or stay `none`/`strip`.
+
+The router serves a packed app's static files straight from the phar, and opcache caches its PHP as usual.
+
+Shipping compiled opcache files instead of source isn't offered: opcache doesn't store phar files in its file cache,
+and its cached files carry the folder they were compiled in, which differs on every computer.
+
+### Signing
+
+A signature lets whoever installs the file check that it's yours and hasn't been changed (xe-market does, and
+remembers each app's key, so an update signed by someone else is refused).
+
+```bash
+phpxe-desktop key new                      # ~/.config/phpxe-desktop/signing.key (+ .pub): keep the key secret
+phpxe-desktop build --sign ~/.config/phpxe-desktop/signing.key   # dist/<name> + dist/<name>.sig
+phpxe-desktop sign dist/notes              # sign a file you already built (--key <file>, or env)
+phpxe-desktop verify dist/notes --public <hex>
+```
+
+The `.sig` is four lines: `phpxe-desktop signature v1`, `key <public key>`, `sha256 <the file's hash>` and `sig
+<Ed25519 signature of "phpxe-desktop signature v1\n<sha256>\n">`, all hex, so any language can check it (PHP:
+`sodium_crypto_sign_verify_detached`). In CI put the key (the hex in the key file) in a secret and pass it as
+`PHPXE_SIGNING_KEY` with `--sign env`. Publish the public key where people get your app (a marketplace listing, the
+README). A lost key can't sign updates that people's installs will accept, so back it up.
 
 ## Installing
 
@@ -260,7 +306,8 @@ doctor` checks it all.
 | `launcher/src/cli.rs` | `new`, `run` (watch + reload), `build`, `inspect`, `runtime`, `doctor`. |
 | `launcher/src/manifest.rs` | `phpxe-desktop.json` and the app's places (`{data}` …). |
 | `launcher/src/payload.rs` | The single file: trailer, unpacking into the cache by hash. |
-| `launcher/src/package.rs` | Building: excludes, the zip, which runtime to bundle. |
+| `launcher/src/package.rs`, `assets/protect.php` | Building: excludes, the zip, which runtime to bundle, strip/pack. |
+| `launcher/src/sign.rs` | Signing keys, `.sig` files, verifying. |
 | `launcher/src/runtime.rs`, `pack.rs`, `version.rs` | Bundled and system PHPs, the runtime config, packing, version ranges. |
 | `launcher/src/server.rs`, `assets/router.php` | PHP's server, the token, mounts, the front controller. |
 | `launcher/src/app.rs`, `assets/bridge.js` | Windows, `window.phpxe`, the control socket for PHP, dialogs, notifications, clipboard. |

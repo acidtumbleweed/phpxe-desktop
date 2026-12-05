@@ -117,6 +117,10 @@ pub struct BuildConfig {
     /// The PHP runtime to bundle: a folder, a .tar.gz, or a php binary. Default: the official static runtime.
     #[serde(default)]
     pub runtime: Option<String>,
+    /// How the app's code is carried: "none" (files as they are), "strip" (PHP without comments and layout) or
+    /// "pack" (stripped, in one compressed phar run in place: no source files on disk). See README "Protecting code".
+    #[serde(default)]
+    pub protect: Option<String>,
 }
 
 /// `phpxe-desktop run`: what to watch and what to run when it changes (then every window reloads).
@@ -264,9 +268,14 @@ pub fn clean_relative(p: &str) -> bool {
 }
 
 /// Where this app keeps things on this computer.
+/// The phar a packed build carries its code in (next to phpxe-desktop.json and the icon).
+pub const PACKED: &str = "app.phar";
+
 #[derive(Debug, Clone)]
 pub struct Places {
     pub app: PathBuf,
+    /// Where the app's code is: `app`, or `phar://<app>/app.phar` for a packed build ({app}, PHPXE_APP_ROOT).
+    pub code: PathBuf,
     pub data: PathBuf,
     pub cache: PathBuf,
     pub home: PathBuf,
@@ -280,6 +289,7 @@ impl Places {
     pub fn for_app(m: &Manifest, app: PathBuf) -> Places {
         let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/tmp"));
         Places {
+            code: app.clone(),
             app,
             data: dirs::data_dir().unwrap_or_else(|| home.join(".local/share")).join(&m.id),
             cache: dirs::cache_dir().unwrap_or_else(|| home.join(".cache")).join(&m.id),
@@ -290,12 +300,20 @@ impl Places {
         }
     }
 
+    /// A packed build (protect "pack"): its code is read from app.phar in place.
+    pub fn packed(&mut self) {
+        let phar = self.app.join(PACKED);
+        if phar.is_file() {
+            self.code = PathBuf::from(format!("phar://{}", phar.display()));
+        }
+    }
+
     /// "{data}/storage" → "/home/ann/.local/share/com.example.notes/storage".
     pub fn expand(&self, value: &str) -> String {
         value
             .replace("{data}", &self.data.to_string_lossy())
             .replace("{cache}", &self.cache.to_string_lossy())
-            .replace("{app}", &self.app.to_string_lossy())
+            .replace("{app}", &self.code.to_string_lossy())
             .replace("{home}", &self.home.to_string_lossy())
             .replace("{downloads}", &self.downloads.to_string_lossy())
             .replace("{version}", &self.version)
@@ -321,6 +339,7 @@ mod tests {
         assert!(Manifest::parse(r#"{"id": "a.b", "name": "x", "php": {"version": "eight"}}"#).is_err());
         let places = Places {
             app: "/a".into(),
+            code: "/a".into(),
             data: "/d".into(),
             cache: "/c".into(),
             home: "/h".into(),

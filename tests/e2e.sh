@@ -54,4 +54,11 @@ echo "== bundled PHP (packed from $(command -v php))"
 # No PHP on the PATH at all: it must still run.
 PATH=/usr/sbin:/sbin:/bin:/usr/bin.none run_app env PATH=/usr/bin "$work/e2e-bundled" || true
 
+echo "== packed (protect pack) and signed"
+"$bin" key new "$work/sign.key" >/dev/null
+"$bin" build "$root/tests/e2e/app" --protect pack --sign "$work/sign.key" -o "$work/e2e-packed"
+"$bin" verify "$work/e2e-packed" --public "$(cat "$work/sign.pub")" && echo "ok   signature" || { echo "FAIL signature"; fail=1; }
+{ unzip -l "$work/e2e-packed" 2>/dev/null || true; } | grep -q "app/app.phar" && echo "ok   app.phar" || { echo "FAIL no app.phar"; fail=1; }
+run_app "$work/e2e-packed"
+
 if [ "$fail" = 0 ]; then echo "All passed."; else echo "Something failed."; exit 1; fi

@@ -39,6 +39,15 @@ webview: WebKitGTK 4.1 on Linux) + PHP's built-in server + a PHP library (php/sr
   its own GTK thread, which deadlocks against tao's (the window froze). rfd is for message dialogs only, and only once
   the event loop runs: before it (the install offer) rfd's GTK thread keeps GTK's main context and tao panics, so those
   go through `install::ask` (a child process of the same file, `--phpxe-dialog`).
+- **Protect** (`build.protect` / `--protect`: none | strip | pack; `package::protect_code` + assets/protect.php run with
+  the app's PHP): a staged copy, PHP stripped (`php_strip_whitespace`), pack = everything but the manifest and icon in
+  `app/app.phar` (gz) + `phar`/`zlib` added to the packaged manifest's extensions. At run time `Places::packed()` sets
+  `places.code` = `phar://…/app.phar` (PHPXE_APP_ROOT/DOCROOT/ENTRY, `{app}`); `places.app` stays the real folder
+  (icon, cwd, `-t`). router.php serves phar docroots without realpath (rejects `.`/`..` segments) and never chdirs
+  into a phar; install hooks are `require`d. No opcache bytecode shipping (phar files aren't file-cached; paths baked).
+- **Signing** (`sign.rs`): Ed25519 (ed25519-dalek), key file = hex seed (0600) + `.pub`, or env PHPXE_SIGNING_KEY
+  (`env`); `<file>.sig` = header, key, sha256, sig over "phpxe-desktop signature v1\n<sha256>\n" (hex; PHP sodium
+  verifies it). `key new|public`, `sign`, `verify`, `build --sign`. xe-market pins each app's key.
 - **Install** (`install.rs`, Linux): copy + `~/.local/bin` symlink + .desktop (`exec_quote`) + hicolor icon + mime
   XML, all listed in `installed.json` so `--uninstall` removes exactly those; `--system` = /opt + /usr/local (root).
 - Tests (must stay green): `cd launcher && cargo test`; `tests/e2e.sh launcher/target/release/phpxe-desktop` (needs
