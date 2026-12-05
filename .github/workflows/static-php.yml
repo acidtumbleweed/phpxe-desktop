@@ -16,11 +16,25 @@ permissions:
   contents: write
 
 jobs:
+  versions:
+    runs-on: ubuntu-24.04
+    outputs:
+      php: ${{ steps.list.outputs.php }}
+    steps:
+      - id: list
+        env:
+          PHPS: ${{ inputs.php }}
+        run: echo "php=$(printf '%s\n' $PHPS | jq -R . | jq -cs .)" >> "$GITHUB_OUTPUT"
+
+  # One clean job per PHP version and machine: a second build in the same folder picked up leftovers (a pre-built
+  # SQLite without the column metadata static-php-cli's own check asks for).
   build:
+    needs: versions
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, ubuntu-24.04-arm]
+        php: ${{ fromJSON(needs.versions.outputs.php) }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -32,15 +46,15 @@ jobs:
           ./spc --version
       - name: Build
         env:
-          PHPS: ${{ inputs.php }}
+          PHPV: ${{ matrix.php }}
           EXTS: ${{ inputs.extensions }}
         run: |
           set -euo pipefail
           arch=$(uname -m)
           mkdir -p out
-          for v in $PHPS; do
-            rm -rf buildroot source downloads
-            ./spc download --with-php="$v" --for-extensions="$EXTS" --prefer-pre-built
+          for v in $PHPV; do
+            # From source only: static-php.dev's pre-built libraries don't always match what its checks expect.
+            ./spc download --with-php="$v" --for-extensions="$EXTS"
             ./spc doctor --auto-fix
             ./spc build "$EXTS" --build-cli
             rt="rt-$v"
@@ -53,7 +67,7 @@ jobs:
           done
       - uses: actions/upload-artifact@v4
         with:
-          name: runtimes-${{ matrix.os }}
+          name: runtimes-${{ matrix.os }}-${{ matrix.php }}
           path: out/*
 
   publish:
