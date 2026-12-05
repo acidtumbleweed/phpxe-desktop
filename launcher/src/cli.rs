@@ -23,9 +23,10 @@ Making an app
   phpxe-desktop run [folder]  Run it while you work on it: reloads when files change,
                               F12 opens the inspector
   phpxe-desktop build [folder] [--mode bundled|system] [--runtime <php>] [-o <file>]
-                    [--protect none|strip|pack] [--sign <key file>|env]
+                    [--protect none|strip|pack] [--sign [<key file>|env]]
                               The whole app as one executable file (dist/<name>); --protect
                               strips the PHP or packs it into a phar, --sign writes <file>.sig
+                              (no key given: env PHPXE_SIGNING_KEY, else your key file)
   phpxe-desktop inspect <file>  What a built file holds
 
 Signing (so people can check a download is yours and unchanged)
@@ -87,6 +88,9 @@ pub fn main(args: Vec<String>) -> Result<()> {
 }
 
 /// Splits `args` into positional values and --options (a flag in `flags` takes no value).
+/// Options that may be given without a value ("" = their default).
+const OPTIONAL_VALUE: &[&str] = &["sign"];
+
 fn parse<'a>(args: &[&'a str], flags: &[&str]) -> Result<(Vec<&'a str>, BTreeMap<String, String>)> {
     let mut pos = Vec::new();
     let mut opts = BTreeMap::new();
@@ -99,9 +103,17 @@ fn parse<'a>(args: &[&'a str], flags: &[&str]) -> Result<(Vec<&'a str>, BTreeMap
             } else if flags.contains(&name) {
                 opts.insert(name.to_string(), "1".into());
             } else {
-                let v = args.get(i + 1).with_context(|| format!("--{name} needs a value"))?;
-                opts.insert(name.to_string(), v.to_string());
-                i += 1;
+                // A value never starts with "-" (that's the next option: write --name=-x for one that does).
+                match args.get(i + 1).filter(|v| !(v.starts_with('-') && v.len() > 1)) {
+                    Some(v) => {
+                        opts.insert(name.to_string(), v.to_string());
+                        i += 1;
+                    }
+                    None if OPTIONAL_VALUE.contains(&name) => {
+                        opts.insert(name.to_string(), String::new());
+                    }
+                    None => bail!("--{name} needs a value"),
+                }
             }
         } else {
             pos.push(a);
@@ -380,7 +392,7 @@ fn build(args: &[&str]) -> Result<()> {
     };
     let php = if built.protect == "none" { php } else { format!("{php}, code: {}", built.protect) };
     if let Some(source) = opts.get("sign") {
-        let key = sign::load(source)?;
+        let key = sign::load(&default_key_source(source))?;
         let sig = sign::sign(&built.file, &key)?;
         eprintln!("Signed: {} (public key {})", sig.display(), sign::public_of(&key));
     }
@@ -418,12 +430,21 @@ fn key_cmd(args: &[&str]) -> Result<()> {
     Ok(())
 }
 
+/// A key source as given, or the default one: env PHPXE_SIGNING_KEY when it's set, else the default key file.
+fn default_key_source(given: &str) -> String {
+    if !given.is_empty() {
+        given.to_string()
+    } else if std::env::var_os(sign::ENV).is_some() {
+        "env".into()
+    } else {
+        sign::default_key_file().to_string_lossy().into()
+    }
+}
+
 fn sign_cmd(args: &[&str]) -> Result<()> {
     let (pos, opts) = parse(args, &[])?;
     let [file] = pos.as_slice() else { bail!("phpxe-desktop sign <file> [--key <key file>|env]") };
-    let source = opts.get("key").cloned().unwrap_or_else(|| {
-        if std::env::var_os(sign::ENV).is_some() { "env".into() } else { sign::default_key_file().to_string_lossy().into() }
-    });
+    let source = opts.get("key").cloned().unwrap_or_else(|| default_key_source(""));
     let key = sign::load(&source)?;
     let sig = sign::sign(Path::new(file), &key)?;
     println!("Signed: {} (public key {})", sig.display(), sign::public_of(&key));
@@ -715,3 +736,20 @@ fn doctor(args: &[&str]) -> Result<()> {
 }
 
 // endregion
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn options_never_take_the_next_option_as_their_value() {
+        let (pos, o) = parse(&["app", "--sign", "-o", "out"], &[]).unwrap();
+        assert_eq!(pos, ["app"]);
+        assert_eq!(o.get("sign").map(String::as_str), Some(""));
+        assert_eq!(o.get("o").map(String::as_str), Some("out"));
+        let (_, o) = parse(&["--sign", "my.key", "--mode=system"], &[]).unwrap();
+        assert_eq!(o.get("sign").map(String::as_str), Some("my.key"));
+        assert!(parse(&["--runtime", "--sign"], &[]).is_err(), "--runtime needs a value");
+        assert!(parse(&["-o"], &[]).is_err());
+    }
+}

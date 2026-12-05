@@ -106,7 +106,7 @@ An app is a folder with a `phpxe-desktop.json`:
 
 ```bash
 phpxe-desktop build [folder] [--mode bundled|system] [--runtime <php>] [-o <file>] [--skip-before]
-                     [--protect none|strip|pack] [--sign <key file>|env]
+                     [--protect none|strip|pack] [--sign [<key file>|env]]
 phpxe-desktop inspect dist/notes
 ```
 
@@ -189,7 +189,7 @@ remembers each app's key, so an update signed by someone else is refused).
 
 ```bash
 phpxe-desktop key new                      # ~/.config/phpxe-desktop/signing.key (+ .pub): keep the key secret
-phpxe-desktop build --sign ~/.config/phpxe-desktop/signing.key   # dist/<name> + dist/<name>.sig
+phpxe-desktop build --sign                 # dist/<name> + dist/<name>.sig (your key, or --sign <key file>)
 phpxe-desktop sign dist/notes              # sign a file you already built (--key <file>, or env)
 phpxe-desktop verify dist/notes --public <hex>
 ```
@@ -197,8 +197,9 @@ phpxe-desktop verify dist/notes --public <hex>
 The `.sig` is four lines: `phpxe-desktop signature v1`, `key <public key>`, `sha256 <the file's hash>` and `sig
 <Ed25519 signature of "phpxe-desktop signature v1\n<sha256>\n">`, all hex, so any language can check it (PHP:
 `sodium_crypto_sign_verify_detached`). In CI put the key (the hex in the key file) in a secret and pass it as
-`PHPXE_SIGNING_KEY` with `--sign env`. Publish the public key where people get your app (a marketplace listing, the
-README). A lost key can't sign updates that people's installs will accept, so back it up.
+`PHPXE_SIGNING_KEY` (a bare `--sign` uses it when it's set, or say `--sign env`). Publish the public key where people get your app (a marketplace listing, the
+README). [xe-market](https://github.com/acidtumbleweed/xe-market) installs only signed apps and pins each one's key.
+A lost key can't sign updates that people's installs will accept, so back it up.
 
 ## Installing
 
