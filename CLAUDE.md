@@ -36,7 +36,9 @@ webview: WebKitGTK 4.1 on Linux) + PHP's built-in server + a PHP library (php/sr
   dialog). `install.sh` does the first download. `runtime fetch` uses the same `download()`. `new` = `TEMPLATES` (hello,
   todo: examples/* via include_str!; `personalise()` swaps name/id/slug) + `composer install`.
 - **File dialogs** = `gtk::FileChooserNative` on the UI thread (`App::file_dialog`), never rfd's FileDialog: rfd runs
-  its own GTK thread, which deadlocks against tao's (the window froze). rfd is for message dialogs only.
+  its own GTK thread, which deadlocks against tao's (the window froze). rfd is for message dialogs only, and only once
+  the event loop runs: before it (the install offer) rfd's GTK thread keeps GTK's main context and tao panics, so those
+  go through `install::ask` (a child process of the same file, `--phpxe-dialog`).
 - **Install** (`install.rs`, Linux): copy + `~/.local/bin` symlink + .desktop (`exec_quote`) + hicolor icon + mime
   XML, all listed in `installed.json` so `--uninstall` removes exactly those; `--system` = /opt + /usr/local (root).
 - Tests (must stay green): `cd launcher && cargo test`; `tests/e2e.sh launcher/target/release/phpxe-desktop` (needs
