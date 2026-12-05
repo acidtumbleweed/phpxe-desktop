@@ -1,0 +1,253 @@
+# phpxe-desktop
+
+Desktop apps built with [phpxe](https://github.com/acidtumbleweed/phpxe) (and anything built on it, like
+[xepress](https://github.com/acidtumbleweed/xepress)): each app is **one executable file** that opens its own
+windows, each filled by the app's pages, and reaches the OS (files, dialogs, notifications, clipboard, windows) from
+PHP and from JavaScript.
+
+Linux first (Ubuntu 22.04+ and anything with WebKitGTK 4.1). Windows and macOS come next.
+
+```bash
+phpxe-desktop new notes          # a new app from the template
+cd notes && composer install
+phpxe-desktop run                # work on it: reloads on every change, F12 = inspector
+phpxe-desktop build              # dist/notes: the whole app in one file
+./dist/notes --install           # in the applications menu, with its icon
+```
+
+## How it works
+
+```
+dist/notes  =  [ phpxe-desktop launcher ][ zip: app/ + runtime/ (PHP) ][ length · sha256 · PHPXEAP1 ]
+```
+
+- The **launcher** (Rust, about 3 MB) is the same program as the `phpxe-desktop` tool. With an app appended it *is*
+  that app.
+- On start it unpacks the zip once into `~/.cache/<id>/versions/<hash>/` (a new version gets a new folder; old ones go
+  when nothing uses them), starts **PHP's built-in server** on `127.0.0.1`, and opens a **native window with the OS
+  webview** (WebKitGTK on Linux; WebView2 and WKWebView later) on the app's start page.
+- Only the app's own windows get answers. The first page carries a token for this run, which becomes a cookie, and
+  every other request without it gets a 403. The Host header must be the address itself.
+- PHP runs the app's front controller (`entry`) for every request that isn't a file under `docroot`. PHP files are
+  never served as text.
+- The app keeps lasting things in `~/.local/share/<id>` and rebuildable things in `~/.cache/<id>`.
+- Closing the last window stops PHP. PHP also stops when the launcher dies (`PR_SET_PDEATHSIG`).
+- A second start of an installed app (for example, opening a file from the file manager) goes to the running copy,
+  which shows its window or opens the file.
+
+## An app
+
+An app is a folder with a `phpxe-desktop.json`:
+
+```json
+{
+    "id": "com.example.notes",
+    "name": "Notes",
+    "version": "1.0.0",
+    "description": "Notes on your computer.",
+    "docroot": "public",
+    "entry": "public/index.php",
+    "start": "/",
+    "php": { "version": ">=8.2", "extensions": ["pdo_sqlite", "mbstring"], "ini": { "memory_limit": "256M" } },
+    "window": { "width": 1100, "height": 760, "minWidth": 600, "minHeight": 400, "icon": "icon.png" },
+    "env": { "NOTES_DB": "{data}/notes.sqlite" },
+    "mounts": { "/uploads": "{data}/uploads" },
+    "folders": ["{data}/uploads"],
+    "build": { "mode": "bundled", "before": ["vendor/bin/phpxe build pages build --config=phpxe.json --format=php"], "exclude": ["tests/", "*.md"] },
+    "dev": { "watch": ["pages", "components", "src", "public"], "run": ["vendor/bin/phpxe build pages build --config=phpxe.json --format=php"] },
+    "install": { "prompt": true, "categories": ["Office"], "types": [{ "mime": "application/x-notes", "glob": "*.notes", "comment": "Notes file" }], "openUrl": "/open?path={path}" }
+}
+```
+
+| Key | What it does |
+|---|---|
+| `id` | Reverse-DNS name. It names the data, cache and install folders and the menu entry. Keep it forever. |
+| `name`, `version`, `description` | Shown in the menu, `--help`, `--version` and `app.info`. |
+| `docroot` | The folder whose files are served as they are (default `public`). |
+| `entry` | The front controller that every other request goes to (default `public/index.php`). |
+| `start` | The first page (default `/`). |
+| `php.version` | A range: `>=8.2`, `^8.3`, `>=8.2 <8.5`, `^7.4 \|\| ^8.2`. |
+| `php.extensions` | Extensions the app needs, checked before it starts and before a build bundles a PHP. |
+| `php.ini` | php.ini settings, passed as `-d`. |
+| `php.workers` | How many requests PHP answers at once (default 4). |
+| `php.port` | A fixed port (default: one derived from the id, the same every run while it's free, so the window's localStorage stays). |
+| `window.*` | `title` (default: the page's `<title>`), `width`, `height`, `minWidth`, `minHeight`, `resizable`, `fullscreen`, `maximized`, `decorations`, `icon` (PNG or SVG), `background` (`#rrggbb` while loading), `contextMenu` (the browser's right-click menu; text fields always keep theirs). |
+| `env` | Environment for PHP. Values may use `{data}`, `{cache}`, `{app}`, `{home}`, `{downloads}`, `{version}` and `{hash}` (the package's hash; empty while developing). |
+| `mounts` | URL prefixes served from folders outside the app, such as `{"/uploads": "{data}/uploads"}`. Only files inside them are served. |
+| `folders` | Folders to create before the app starts. |
+| `singleInstance` | A second start goes to the running app (default `true`). |
+| `build.mode` | `bundled` (PHP inside the file) or `system` (this computer's PHP, from the runtime config). |
+| `build.runtime` | The PHP to bundle: a runtime name, a folder, a `.tar.gz`, or a php binary. By default, the newest stored runtime that fits. |
+| `build.before` | Commands run in the app folder before packaging. |
+| `build.exclude` | Left out of the package, gitignore-style: `tests/` is a folder anywhere, `*.md` a name anywhere, `docs/*.pdf` or `storage/**` a path from the root. `.git/`, `dist/`, `node_modules/` are always left out. |
+| `dev.watch`, `dev.run`, `dev.ignore` | For `run`: what to watch (default: everything except `vendor/`, `build/`, `storage/` and the like), commands to run on a change, and what not to watch. |
+| `install.*` | `prompt` (offer to install on the first run), `command` (the name in `~/.local/bin`), `categories`, `mimeTypes` (types it opens), `types` (its own types), `openUrl` (where a file it's asked to open goes: `{path}` is the file, URL-encoded), `afterInstall` and `beforeUninstall` (PHP scripts in the app, run with its environment and `PHPXE_HOOK`). |
+
+## Building
+
+```bash
+phpxe-desktop build [folder] [--mode bundled|system] [--runtime <php>] [-o <file>] [--skip-before]
+phpxe-desktop inspect dist/notes
+```
+
+### Bundled: PHP inside the file (the usual choice)
+
+The file runs on any computer, whatever PHP it has or doesn't have. The PHP it carries comes from a **runtime**:
+
+```bash
+phpxe-desktop runtime pack /usr/bin/php8.3      # from an installed PHP: its extensions and libraries
+phpxe-desktop runtime fetch 8.3                 # a static PHP built by this project (the "runtimes" release)
+phpxe-desktop runtime import php-8.3-static-linux-x86_64.tar.gz      # … or one you built
+phpxe-desktop runtime list
+```
+
+- **Static runtimes** are one self-contained binary with the extensions compiled in, built by this repository's
+  *Static PHP* workflow with [static-php-cli](https://github.com/crazywhalecc/static-php-cli). They run on every Linux
+  and are the right choice for apps you hand out.
+- **Packed runtimes** are made from a PHP installed here. `runtime pack` copies the binary, the extensions its ini
+  files load (in order), and every shared library they need except glibc's. They run on this distribution and newer
+  ones, which is quick for your own machines and for testing.
+
+A build checks that the runtime fits the app's `php.version` and `php.extensions` before it writes anything.
+
+### System: this computer's PHP
+
+The file stays small (the launcher plus the app) and uses the PHP installed where it runs. Which PHP that is gets set
+**once per computer, not per app**:
+
+```bash
+phpxe-desktop runtime add /usr/bin/php8.3              # ~/.config/phpxe-desktop/runtimes.json
+sudo phpxe-desktop runtime add /usr/bin/php8.3 --system  # /etc/phpxe-desktop/runtimes.json (everyone)
+phpxe-desktop runtime detect                           # adds every PHP found in the usual places
+phpxe-desktop runtime default php8.3
+```
+
+```json
+{
+    "default": "php8.3",
+    "runtimes": {
+        "php8.3": { "php": "/usr/bin/php8.3" },
+        "php8.4": { "php": "/opt/php84/bin/php", "ini": "/opt/php84/php.ini", "args": ["-d", "memory_limit=1G"] }
+    }
+}
+```
+
+Each app gets the default runtime when it fits, and otherwise the newest runtime that fits. The user's file is read
+over the system's, and `$PHPXE_RUNTIMES` replaces both. With no config at all, `php` on the PATH is used. When nothing
+fits, the app says what it needs and how to add it.
+
+## Installing
+
+A built file installs itself, so there's nothing else to make:
+
+```bash
+./notes --install            # for you: ~/.local/share/phpxe-desktop/apps/<id>/, ~/.local/bin/<command>,
+                             # a menu entry, its icon, its file types
+sudo ./notes --install --system   # for everyone: /opt/phpxe-desktop/<id>/, /usr/local/{bin,share}
+./notes --uninstall          # removes exactly what the install added (its data stays)
+./notes --uninstall --purge  # … and its data and cache
+./notes --where              # where it keeps things
+```
+
+With `install.prompt` the first run offers to install it (once). Installing again, from a newer file, updates it.
+
+## The OS from PHP
+
+`Phpxe\Desktop\Desktop` is always loaded in a desktop app. It is also the composer package
+`acidtumbleweed/phpxe-desktop`, so the same code runs in a browser, where `IsDesktop()` is false.
+
+```php
+use Phpxe\Desktop\Desktop;
+
+if (Desktop::IsDesktop()) {
+    $db = Desktop::DataDir() . '/notes.sqlite';             // ~/.local/share/<id>/notes.sqlite
+    $file = Desktop::OpenFile(['filters' => [['name' => 'Text', 'extensions' => ['txt', 'md']]]]);
+    $path = Desktop::SaveFile(['name' => 'export.txt']);    // null when cancelled
+    Desktop::Notify('Exported', basename($path));
+    Desktop::OpenWindow('/notes/3', ['width' => 600, 'height' => 500]);
+    Desktop::Emit('saved', ['id' => 3]);                    // to the pages: phpxe.on('saved', …)
+}
+```
+
+| Method | |
+|---|---|
+| `IsDesktop()`, `IsDev()`, `Id()`, `Args()` | Where it's running and what it was started with. |
+| `DataDir($sub)`, `CacheDir($sub)`, `AppDir()` | Its folders (created when asked for). |
+| `OpenWindow($url, $opts)`, `CloseWindow($label)`, `SetTitle($title, $label)`, `Windows()` | Windows. |
+| `Emit($name, $data, $label)` | An event for the pages. |
+| `OpenFile`, `OpenFiles`, `OpenFolder`, `SaveFile`, `Message` | Dialogs (they wait for the answer). |
+| `Notify`, `GetClipboard`, `SetClipboard`, `OpenExternal` | Notifications, the clipboard, the browser or the file's own app. |
+| `Call($command, $args)`, `Quit()` | Any launcher command. |
+
+PHP is the app's way to the file system and the network, as on any server: `file_get_contents`, PDO, curl and so on
+work, with the user's own rights.
+
+## The OS from JavaScript
+
+`window.phpxe` is defined on the app's own pages only. Every call returns a promise.
+
+```js
+await phpxe.app.info();                         // {id, name, version, data, cache, …}
+await phpxe.window.open('/about', {width: 500, height: 400, label: 'about'});
+await phpxe.window.setTitle('Untitled — Notes');
+await phpxe.window.maximize(); await phpxe.window.fullscreen(true); await phpxe.window.close();
+await phpxe.dialog.open({multiple: true, filters: [{name: 'Images', extensions: ['png', 'jpg']}]});  // paths
+await phpxe.dialog.save({name: 'notes.txt'});   // a path or null
+await phpxe.dialog.message('Delete it?', {buttons: 'yesno', kind: 'warning'});  // true/false
+await phpxe.notify('Done', 'Everything is saved.');
+await phpxe.clipboard.write('text'); await phpxe.clipboard.read();
+await phpxe.shell.open('https://example.com');  // the browser (pages open web addresses only; files from PHP)
+phpxe.on('saved', (data) => …);                 // events from Desktop::Emit or phpxe.emit
+```
+
+The windows behave like an app's:
+
+- Links to other sites open in the browser.
+- `target="_blank"` and `window.open` on the app's own address open another app window.
+- Downloads are saved to Downloads, with a notification.
+- There's no browser right-click menu (text fields keep theirs).
+- `<html>` gets the class `phpxe-desktop`.
+- While developing, F5 reloads and F12 opens the inspector.
+
+## xepress as a desktop app
+
+[`examples/xepress`](examples/xepress) is xepress with a manifest. Its storage, uploads and compiled themes live in
+the app's data folder (`XEPRESS_STORAGE`, `XEPRESS_UPLOADS`, `XEPRESS_BUILD`). It rebuilds them when the package
+changes (`XEPRESS_SOURCE={hash}`), and updates come as new files instead of the in-app updater
+(`XEPRESS_UPDATES=0`).
+
+```bash
+examples/xepress/prepare.sh
+phpxe-desktop run examples/xepress/app
+phpxe-desktop build examples/xepress/app
+```
+
+## Building phpxe-desktop
+
+```bash
+sudo apt install libwebkit2gtk-4.1-dev libgtk-3-dev libxdo-dev libssl-dev build-essential
+cd launcher && cargo build --release      # target/release/phpxe-desktop
+cargo test                               # unit tests
+tests/e2e.sh launcher/target/release/phpxe-desktop   # end to end under Xvfb (xvfb, dbus-x11, php)
+```
+
+To run apps, a computer needs WebKitGTK 4.1 (`libwebkit2gtk-4.1-0`, already on Ubuntu desktops). `phpxe-desktop
+doctor` checks it all.
+
+## Layout
+
+| Path | |
+|---|---|
+| `launcher/src/main.rs` | App or tool: a payload at the end of its own file decides. |
+| `launcher/src/cli.rs` | `new`, `run` (watch + reload), `build`, `inspect`, `runtime`, `doctor`. |
+| `launcher/src/manifest.rs` | `phpxe-desktop.json` and the app's places (`{data}` …). |
+| `launcher/src/payload.rs` | The single file: trailer, unpacking into the cache by hash. |
+| `launcher/src/package.rs` | Building: excludes, the zip, which runtime to bundle. |
+| `launcher/src/runtime.rs`, `pack.rs`, `version.rs` | Bundled and system PHPs, the runtime config, packing, version ranges. |
+| `launcher/src/server.rs`, `assets/router.php` | PHP's server, the token, mounts, the front controller. |
+| `launcher/src/app.rs`, `assets/bridge.js` | Windows, `window.phpxe`, the control socket for PHP, dialogs, notifications, clipboard. |
+| `launcher/src/install.rs` | `--install` / `--uninstall`. |
+| `php/src/Desktop.php` | The PHP library (composer `acidtumbleweed/phpxe-desktop`). |
+| `examples/hello` | The template (`new`), a phpxe app. |
+| `examples/xepress` | xepress as a desktop app. |
+| `tests/e2e.sh`, `tests/e2e/app` | End-to-end tests. |

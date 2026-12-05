@@ -1,0 +1,333 @@
+//! phpxe-desktop.json: what an app is, how it runs, how its windows look and how it installs.
+
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+pub const FILE: &str = "phpxe-desktop.json";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Manifest {
+    /// Reverse-DNS id, e.g. "com.example.notes": names the data, cache and install folders.
+    pub id: String,
+    pub name: String,
+    #[serde(default = "default_version")]
+    pub version: String,
+    #[serde(default)]
+    pub description: String,
+    /// The folder served to the window, relative to the app (e.g. "public").
+    #[serde(default = "default_docroot")]
+    pub docroot: String,
+    /// The front controller every request that isn't a file goes to, relative to the app.
+    #[serde(default = "default_entry")]
+    pub entry: String,
+    /// The first page the main window opens.
+    #[serde(default = "default_start")]
+    pub start: String,
+    #[serde(default)]
+    pub php: PhpConfig,
+    #[serde(default)]
+    pub window: WindowConfig,
+    /// Environment for PHP: values may use {data}, {cache}, {app}, {home}, {downloads}, {version}, {hash}.
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    /// URL prefixes served from folders outside the app, e.g. {"/uploads": "{data}/uploads"}.
+    #[serde(default)]
+    pub mounts: BTreeMap<String, String>,
+    /// Folders to create on first run, e.g. ["{data}/storage"].
+    #[serde(default)]
+    pub folders: Vec<String>,
+    /// A second start (e.g. opening a file from the file manager) goes to the running app instead.
+    #[serde(default = "yes")]
+    pub single_instance: bool,
+    #[serde(default)]
+    pub build: BuildConfig,
+    #[serde(default)]
+    pub dev: DevConfig,
+    #[serde(default)]
+    pub install: InstallConfig,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PhpConfig {
+    /// A version range: ">=8.2", "^8.3", ">=8.2 <8.5".
+    #[serde(default)]
+    pub version: String,
+    /// Extensions the app needs, e.g. ["pdo_sqlite", "mbstring"].
+    #[serde(default)]
+    pub extensions: Vec<String>,
+    /// php.ini settings, passed as -d.
+    #[serde(default)]
+    pub ini: BTreeMap<String, String>,
+    /// How many PHP workers answer requests at once (PHP_CLI_SERVER_WORKERS).
+    #[serde(default)]
+    pub workers: Option<u32>,
+    /// The port on 127.0.0.1 (default: one picked from the id, the same every run while it's free).
+    #[serde(default)]
+    pub port: Option<u16>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WindowConfig {
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default = "default_width")]
+    pub width: f64,
+    #[serde(default = "default_height")]
+    pub height: f64,
+    #[serde(default)]
+    pub min_width: Option<f64>,
+    #[serde(default)]
+    pub min_height: Option<f64>,
+    #[serde(default = "yes")]
+    pub resizable: bool,
+    #[serde(default)]
+    pub fullscreen: bool,
+    #[serde(default)]
+    pub maximized: bool,
+    #[serde(default = "yes")]
+    pub decorations: bool,
+    /// A PNG in the app (the window's and the menu entry's icon).
+    #[serde(default)]
+    pub icon: Option<String>,
+    /// The browser's own right-click menu (Back, Reload, Inspect…). Text fields keep theirs either way.
+    #[serde(default)]
+    pub context_menu: bool,
+    /// Colour shown while the first page loads ("#rrggbb").
+    #[serde(default)]
+    pub background: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BuildConfig {
+    /// "bundled" (PHP inside the file) or "system" (the PHP this computer has, from its runtime config).
+    #[serde(default = "default_mode")]
+    pub mode: String,
+    /// Paths to leave out of the package (gitignore-like: "tests/", "*.md", "storage/**").
+    #[serde(default)]
+    pub exclude: Vec<String>,
+    /// A command to run before packaging (e.g. "composer install --no-dev"), from the app folder.
+    #[serde(default)]
+    pub before: Vec<String>,
+    /// The PHP runtime to bundle: a folder, a .tar.gz, or a php binary. Default: the official static runtime.
+    #[serde(default)]
+    pub runtime: Option<String>,
+}
+
+/// `phpxe-desktop run`: what to watch and what to run when it changes (then every window reloads).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DevConfig {
+    /// Folders or files to watch (default: the whole app but vendor/, .git/, node_modules/ and the output folder).
+    #[serde(default)]
+    pub watch: Vec<String>,
+    /// Commands to run on a change before reloading, e.g. "vendor/bin/phpxe build pages build --config=phpxe.json".
+    #[serde(default)]
+    pub run: Vec<String>,
+    /// Never watched: matched like build.exclude.
+    #[serde(default)]
+    pub ignore: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct InstallConfig {
+    /// Offer to install on the first run of a file that isn't installed yet.
+    #[serde(default)]
+    pub prompt: bool,
+    /// The command name in ~/.local/bin (default: from the name).
+    #[serde(default)]
+    pub command: Option<String>,
+    /// freedesktop.org categories, e.g. ["Office", "Utility"].
+    #[serde(default)]
+    pub categories: Vec<String>,
+    /// File types it opens: existing ("text/markdown") or its own (see `types`).
+    #[serde(default)]
+    pub mime_types: Vec<String>,
+    /// Its own file types: [{"mime": "application/x-notes", "glob": "*.notes", "comment": "Notes file"}].
+    #[serde(default)]
+    pub types: Vec<FileType>,
+    /// Where a file it was asked to open goes: "/open?path={path}".
+    #[serde(default)]
+    pub open_url: Option<String>,
+    /// PHP scripts (in the app) run on install / before uninstall, with the app's environment.
+    #[serde(default)]
+    pub after_install: Option<String>,
+    #[serde(default)]
+    pub before_uninstall: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FileType {
+    pub mime: String,
+    pub glob: String,
+    #[serde(default)]
+    pub comment: String,
+}
+
+fn default_version() -> String { "0.1.0".into() }
+fn default_docroot() -> String { "public".into() }
+fn default_entry() -> String { "public/index.php".into() }
+fn default_start() -> String { "/".into() }
+fn default_width() -> f64 { 1200.0 }
+fn default_height() -> f64 { 800.0 }
+fn default_mode() -> String { "bundled".into() }
+fn yes() -> bool { true }
+
+impl Default for WindowConfig {
+    fn default() -> Self {
+        serde_json::from_str("{}").unwrap()
+    }
+}
+
+impl Default for BuildConfig {
+    fn default() -> Self {
+        serde_json::from_str("{}").unwrap()
+    }
+}
+
+impl Manifest {
+    pub fn load(dir: &Path) -> Result<Manifest> {
+        let path = dir.join(FILE);
+        let text = std::fs::read_to_string(&path).with_context(|| format!("no {} in {}", FILE, dir.display()))?;
+        Self::parse(&text).with_context(|| format!("{} isn't valid", path.display()))
+    }
+
+    pub fn parse(text: &str) -> Result<Manifest> {
+        let m: Manifest = serde_json::from_str(text)?;
+        m.check()?;
+        Ok(m)
+    }
+
+    pub fn check(&self) -> Result<()> {
+        let id_ok = !self.id.is_empty()
+            && self.id.len() <= 100
+            && self.id.split('.').all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'));
+        if !id_ok {
+            bail!("\"id\" must be like \"com.example.notes\": letters, digits, dashes, underscores and dots");
+        }
+        if self.name.trim().is_empty() {
+            bail!("\"name\" is empty");
+        }
+        if !matches!(self.build.mode.as_str(), "bundled" | "system") {
+            bail!("\"build.mode\" is \"bundled\" or \"system\"");
+        }
+        if !self.php.version.is_empty() && !crate::version::valid(&self.php.version) {
+            bail!("\"php.version\" must be a range like \">=8.2\" or \"^8.3\"");
+        }
+        for p in [&self.docroot, &self.entry] {
+            if !clean_relative(p) {
+                bail!("\"{p}\" must be a path inside the app");
+            }
+        }
+        if !self.start.starts_with('/') {
+            bail!("\"start\" is a path like \"/\" or \"/welcome\"");
+        }
+        for prefix in self.mounts.keys() {
+            if !prefix.starts_with('/') || prefix.len() < 2 || prefix.contains("..") {
+                bail!("mount \"{prefix}\" must be a path like \"/uploads\"");
+            }
+        }
+        Ok(())
+    }
+
+    pub fn title(&self) -> String {
+        self.window.title.clone().unwrap_or_else(|| self.name.clone())
+    }
+
+    /// The command name for ~/.local/bin: "My Notes" → "my-notes".
+    pub fn command(&self) -> String {
+        if let Some(c) = &self.install.command {
+            return c.clone();
+        }
+        let mut out = String::new();
+        for ch in self.name.to_lowercase().chars() {
+            if ch.is_ascii_alphanumeric() {
+                out.push(ch);
+            } else if !out.ends_with('-') && !out.is_empty() {
+                out.push('-');
+            }
+        }
+        out.trim_end_matches('-').to_string()
+    }
+}
+
+/// "public/index.php" yes; "/etc", "../x", "" no.
+pub fn clean_relative(p: &str) -> bool {
+    !p.is_empty() && !p.starts_with('/') && !p.contains('\\') && p.split('/').all(|s| s != ".." && !s.is_empty())
+}
+
+/// Where this app keeps things on this computer.
+#[derive(Debug, Clone)]
+pub struct Places {
+    pub app: PathBuf,
+    pub data: PathBuf,
+    pub cache: PathBuf,
+    pub home: PathBuf,
+    pub downloads: PathBuf,
+    /// The app's version, and its package's hash ("" while developing): {version}, {hash}.
+    pub version: String,
+    pub hash: String,
+}
+
+impl Places {
+    pub fn for_app(m: &Manifest, app: PathBuf) -> Places {
+        let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/tmp"));
+        Places {
+            app,
+            data: dirs::data_dir().unwrap_or_else(|| home.join(".local/share")).join(&m.id),
+            cache: dirs::cache_dir().unwrap_or_else(|| home.join(".cache")).join(&m.id),
+            downloads: dirs::download_dir().unwrap_or_else(|| home.clone()),
+            home,
+            version: m.version.clone(),
+            hash: String::new(),
+        }
+    }
+
+    /// "{data}/storage" → "/home/ann/.local/share/com.example.notes/storage".
+    pub fn expand(&self, value: &str) -> String {
+        value
+            .replace("{data}", &self.data.to_string_lossy())
+            .replace("{cache}", &self.cache.to_string_lossy())
+            .replace("{app}", &self.app.to_string_lossy())
+            .replace("{home}", &self.home.to_string_lossy())
+            .replace("{downloads}", &self.downloads.to_string_lossy())
+            .replace("{version}", &self.version)
+            .replace("{hash}", &self.hash)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_and_checks() {
+        let m = Manifest::parse(r#"{"id": "com.example.notes", "name": "My Notes!"}"#).unwrap();
+        assert_eq!(m.entry, "public/index.php");
+        assert_eq!(m.window.width, 1200.0);
+        assert!(m.window.resizable);
+        assert_eq!(m.build.mode, "bundled");
+        assert_eq!(m.command(), "my-notes");
+        assert!(Manifest::parse(r#"{"id": "bad id", "name": "x"}"#).is_err());
+        assert!(Manifest::parse(r#"{"id": "a.b", "name": "x", "entry": "../x.php"}"#).is_err());
+        assert!(Manifest::parse(r#"{"id": "a.b", "name": "x", "typo": 1}"#).is_err());
+        assert!(Manifest::parse(r#"{"id": "a.b", "name": "x", "php": {"version": "eight"}}"#).is_err());
+        let places = Places {
+            app: "/a".into(),
+            data: "/d".into(),
+            cache: "/c".into(),
+            home: "/h".into(),
+            downloads: "/h/D".into(),
+            version: "1.0".into(),
+            hash: "ab".into(),
+        };
+        assert_eq!(places.expand("{data}/storage:{app}:{version}-{hash}"), "/d/storage:/a:1.0-ab");
+    }
+}

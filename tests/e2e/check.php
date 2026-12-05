@@ -1,0 +1,44 @@
+<?php
+
+// Checks the e2e app's report: php tests/e2e/check.php <report.json>
+
+$r = json_decode((string)@file_get_contents($argv[1]), true);
+if (!is_array($r)) {
+    fwrite(STDERR, "No report: the app didn't run.\n");
+    exit(1);
+}
+$want = [
+    'js.cookieHidden' => true,
+    'js.query' => '',
+    'js.info' => ['id' => 'dev.phpxe.e2e', 'dev' => false, 'hasData' => true],
+    'js.clipboard' => 'from js',
+    'js.php' => ['main'],
+    'js.event' => ['from' => 'php'],
+    'js.shellFile' => 'ERROR a page can open web addresses (http, https, mailto); files are opened from PHP',
+    'js.devtools' => 'ERROR the inspector is only there while developing (phpxe-desktop run)',
+    'js.openOther' => 'ERROR a window shows the app\'s own pages: "https://example.com/" isn\'t one (use shell.open for other addresses)',
+    'js.mount' => 'mounted',
+    'js.mountEscape' => 404,
+    'js.phpSource' => 'run',
+    'js.second' => 'two',
+    'js.secondWindow' => ['label' => 'two', 'windows' => ['main', 'two']],
+    'js.afterClose' => ['main'],
+    'php.isDesktop' => true,
+    'php.dataDir' => true,
+    'php.clipboard' => 'from php',
+    'php.windows' => ['main'],
+    'php.unknown' => 'there\'s no command "nope"',
+    'php.wrongToken' => 'wrong token',
+];
+$flat = $r;
+foreach ($r['php'] ?? [] as $k => $v) $flat["php.$k"] = $v;
+$fails = 0;
+foreach ($want as $k => $v) {
+    $got = $flat[$k] ?? null;
+    if ($k === 'js.secondWindow' && is_array($got['windows'] ?? null))
+        sort($got['windows']);
+    $ok = $got === $v;
+    echo ($ok ? 'ok   ' : 'FAIL ') . $k . ($ok ? '' : ': ' . json_encode($got) . ' (wanted ' . json_encode($v) . ')') . "\n";
+    $fails += $ok ? 0 : 1;
+}
+exit($fails ? 1 : 0);

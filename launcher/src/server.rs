@@ -1,0 +1,249 @@
+//! The app's PHP: PHP's built-in web server on a free port of 127.0.0.1, behind our router (router.php), answering
+//! only the app's own windows (a token per run). It stops with the launcher, even if the launcher crashes.
+
+use crate::manifest::{Manifest, Places};
+use crate::runtime::Php;
+use anyhow::{Context, Result, bail};
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Seek, SeekFrom};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Stdio};
+use std::time::{Duration, Instant};
+
+pub const ROUTER: &str = include_str!("../assets/router.php");
+pub const DESKTOP_PHP: &str = include_str!("../../php/src/Desktop.php");
+pub const DESKTOP_EXCEPTION_PHP: &str = include_str!("../../php/src/DesktopException.php");
+
+pub struct Options {
+    pub dev: bool,
+    /// The control socket PHP talks to the windows through.
+    pub control: PathBuf,
+    /// The arguments the app was started with.
+    pub args: Vec<String>,
+}
+
+pub struct Server {
+    child: Child,
+    pub port: u16,
+    pub token: String,
+    pub log: Option<PathBuf>,
+}
+
+impl Server {
+    pub fn origin(&self) -> String {
+        format!("http://127.0.0.1:{}", self.port)
+    }
+
+    /// The first address a window opens: it hands over the token (which becomes a cookie).
+    pub fn first_url(&self, path: &str) -> String {
+        let sep = if path.contains('?') { '&' } else { '?' };
+        format!("{}{}{}__phpxe={}", self.origin(), path, sep, self.token)
+    }
+
+    /// Still running? (None = yes; Some(why) = it stopped.)
+    pub fn stopped(&mut self) -> Option<String> {
+        match self.child.try_wait() {
+            Ok(Some(status)) => Some(format!("PHP stopped ({status}){}", self.log_tail())),
+            _ => None,
+        }
+    }
+
+    fn log_tail(&self) -> String {
+        let Some(log) = &self.log else { return String::new() };
+        let Ok(mut f) = File::open(log) else { return String::new() };
+        let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+        let _ = f.seek(SeekFrom::Start(len.saturating_sub(2000)));
+        let mut s = String::new();
+        let _ = f.read_to_string(&mut s);
+        let s = s.trim();
+        if s.is_empty() { String::new() } else { format!(":\n{s}") }
+    }
+
+    pub fn stop(&mut self) {
+        let pid = self.child.id() as i32;
+        // PHP's workers are its children: the whole group goes.
+        unsafe {
+            libc::kill(-pid, libc::SIGTERM);
+        }
+        let until = Instant::now() + Duration::from_millis(1500);
+        while Instant::now() < until {
+            if let Ok(Some(_)) = self.child.try_wait() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        unsafe {
+            libc::kill(-pid, libc::SIGKILL);
+        }
+        let _ = self.child.wait();
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        if let Ok(None) = self.child.try_wait() {
+            self.stop();
+        }
+    }
+}
+
+/// A random token for this run.
+pub fn token() -> String {
+    let mut b = [0u8; 24];
+    File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b)).expect("no /dev/urandom");
+    hex::encode(b)
+}
+
+/// Writes the router and the PHP library where PHP can read them: `<cache>/run/`.
+pub fn support_files(places: &Places) -> Result<(PathBuf, PathBuf)> {
+    let dir = places.cache.join("run");
+    fs::create_dir_all(&dir)?;
+    let write = |name: &str, text: &str| -> Result<PathBuf> {
+        let p = dir.join(name);
+        if fs::read_to_string(&p).ok().as_deref() != Some(text) {
+            fs::write(&p, text)?;
+        }
+        Ok(p)
+    };
+    let router = write("router.php", ROUTER)?;
+    write("Desktop.php", DESKTOP_PHP)?;
+    write("DesktopException.php", DESKTOP_EXCEPTION_PHP)?;
+    let lib = write(
+        "desktop.php",
+        "<?php\nif (!class_exists(\\Phpxe\\Desktop\\Desktop::class, false)) {\n    require_once __DIR__ . '/DesktopException.php';\n    require_once __DIR__ . '/Desktop.php';\n}\n",
+    )?;
+    Ok((router, lib))
+}
+
+/// The environment the app's PHP gets (also used for install hooks).
+pub fn environment(m: &Manifest, places: &Places, token: &str, opts: &Options) -> Vec<(String, String)> {
+    let mut env = vec![
+        ("PHPXE_DESKTOP".to_string(), "1".to_string()),
+        ("PHPXE_DEV".into(), if opts.dev { "1" } else { "0" }.into()),
+        ("PHPXE_TOKEN".into(), token.into()),
+        ("PHPXE_CONTROL".into(), opts.control.to_string_lossy().into()),
+        ("PHPXE_APP_ID".into(), m.id.clone()),
+        ("PHPXE_APP_VERSION".into(), places.version.clone()),
+        ("PHPXE_APP_HASH".into(), places.hash.clone()),
+        ("PHPXE_APP_ROOT".into(), places.app.to_string_lossy().into()),
+        ("PHPXE_DATA".into(), places.data.to_string_lossy().into()),
+        ("PHPXE_CACHE".into(), places.cache.to_string_lossy().into()),
+        ("PHPXE_ARGS".into(), serde_json::to_string(&opts.args).unwrap_or_else(|_| "[]".into())),
+        ("PHPXE_DOCROOT".into(), places.app.join(&m.docroot).to_string_lossy().into()),
+        ("PHPXE_ENTRY".into(), places.app.join(&m.entry).to_string_lossy().into()),
+    ];
+    let mounts: serde_json::Map<String, serde_json::Value> =
+        m.mounts.iter().map(|(k, v)| (k.clone(), serde_json::Value::String(places.expand(v)))).collect();
+    env.push(("PHPXE_MOUNTS".into(), serde_json::Value::Object(mounts).to_string()));
+    for (k, v) in &m.env {
+        env.push((k.clone(), places.expand(v)));
+    }
+    env
+}
+
+/// Creates the folders the app asked for (and its data and cache folders).
+pub fn folders(m: &Manifest, places: &Places) -> Result<()> {
+    fs::create_dir_all(&places.data).with_context(|| format!("can't create {}", places.data.display()))?;
+    fs::create_dir_all(&places.cache)?;
+    for f in m.folders.iter().chain(m.mounts.values()) {
+        let p = places.expand(f);
+        fs::create_dir_all(&p).with_context(|| format!("can't create {p}"))?;
+    }
+    Ok(())
+}
+
+pub fn start(php: &Php, m: &Manifest, places: &Places, opts: &Options) -> Result<Server> {
+    folders(m, places)?;
+    let (router, lib) = support_files(places)?;
+    if !places.app.join(&m.entry).is_file() {
+        bail!("the app's entry {} doesn't exist", m.entry);
+    }
+    let token = token();
+    let log = if opts.dev { None } else { Some(places.cache.join("logs/php.log")) };
+    let mut last = String::new();
+    // The same port every run when it's free, so the window's storage (localStorage, IndexedDB) belongs to one
+    // address and stays; another one when something else has it.
+    let preferred = m.php.port.unwrap_or_else(|| stable_port(&m.id, opts.dev));
+    for attempt in 0..4 {
+        let port = if attempt == 0 && port_free(preferred) { preferred } else { free_port()? };
+        let mut c = php.command();
+        for (k, v) in &m.php.ini {
+            c.arg("-d").arg(format!("{k}={v}"));
+        }
+        c.arg("-S").arg(format!("127.0.0.1:{port}")).arg("-t").arg(places.app.join(&m.docroot)).arg(&router);
+        c.current_dir(&places.app);
+        for (k, v) in environment(m, places, &token, opts) {
+            c.env(k, v);
+        }
+        c.env("PHPXE_LIB", &lib);
+        c.env("PHP_CLI_SERVER_WORKERS", m.php.workers.unwrap_or(4).clamp(1, 64).to_string());
+        c.stdin(Stdio::null());
+        match &log {
+            Some(path) => {
+                fs::create_dir_all(path.parent().unwrap())?;
+                rotate(path);
+                let f = OpenOptions::new().create(true).append(true).open(path)?;
+                c.stdout(f.try_clone()?).stderr(f);
+            }
+            None => {
+                c.stdout(Stdio::inherit()).stderr(Stdio::inherit());
+            }
+        }
+        unsafe {
+            use std::os::unix::process::CommandExt;
+            c.pre_exec(|| {
+                // Its own process group (so its workers stop with it), and gone when the launcher is.
+                libc::setpgid(0, 0);
+                libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
+                Ok(())
+            });
+        }
+        let child = c.spawn().with_context(|| format!("can't start {}", php.binary.display()))?;
+        let mut server = Server { child, port, token: token.clone(), log: log.clone() };
+        match wait_ready(&mut server) {
+            Ok(()) => return Ok(server),
+            Err(e) => last = e.to_string(),
+        }
+    }
+    bail!("PHP didn't start: {last}")
+}
+
+fn wait_ready(s: &mut Server) -> Result<()> {
+    let addr: SocketAddr = format!("127.0.0.1:{}", s.port).parse()?;
+    let until = Instant::now() + Duration::from_secs(15);
+    while Instant::now() < until {
+        if let Some(why) = s.stopped() {
+            bail!("{why}");
+        }
+        if TcpStream::connect_timeout(&addr, Duration::from_millis(200)).is_ok() {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    bail!("it didn't answer within 15 seconds")
+}
+
+/// 20000–49999, from the app's id (and another one while developing).
+fn stable_port(id: &str, dev: bool) -> u16 {
+    let mut h: u32 = 2166136261;
+    for b in id.bytes().chain(if dev { b"#dev".to_vec() } else { vec![] }) {
+        h = (h ^ b as u32).wrapping_mul(16777619);
+    }
+    20000 + (h % 30000) as u16
+}
+
+fn port_free(port: u16) -> bool {
+    TcpListener::bind(("127.0.0.1", port)).is_ok()
+}
+
+fn free_port() -> Result<u16> {
+    Ok(TcpListener::bind("127.0.0.1:0")?.local_addr()?.port())
+}
+
+/// Keeps the log small: over 2 MB, the old one becomes php.log.1.
+fn rotate(path: &Path) {
+    if fs::metadata(path).map(|m| m.len() > 2_000_000).unwrap_or(false) {
+        let _ = fs::rename(path, path.with_extension("log.1"));
+    }
+}

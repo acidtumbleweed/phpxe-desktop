@@ -1,0 +1,198 @@
+<?php
+
+namespace Phpxe\Desktop;
+
+/**
+ * The app's way to its windows and the OS from PHP, when it runs in phpxe-desktop. Everything works the same in a
+ * browser on a web server, where IsDesktop() is false and the calls throw DesktopException (check IsDesktop() first).
+ *
+ *     if (Desktop::IsDesktop()) {
+ *         $path = Desktop::SaveFile(['name' => 'notes.txt', 'filters' => [['name' => 'Text', 'extensions' => ['txt']]]]);
+ *         if ($path !== null) file_put_contents($path, $text);
+ *     }
+ *
+ * The launcher listens on a socket only this user can open (PHPXE_CONTROL) and every call carries the run's token.
+ */
+final class Desktop
+{
+    public static function IsDesktop(): bool
+    {
+        return getenv('PHPXE_DESKTOP') === '1';
+    }
+
+    /** True while the app runs with `phpxe-desktop run` (developer tools, reload on change). */
+    public static function IsDev(): bool
+    {
+        return getenv('PHPXE_DEV') === '1';
+    }
+
+    public static function Id(): string
+    {
+        return (string)getenv('PHPXE_APP_ID');
+    }
+
+    /** The folder for the app's own lasting data (databases, settings, uploads): ~/.local/share/<id>[/$sub]. */
+    public static function DataDir(string $sub = ''): string
+    {
+        return self::Folder('PHPXE_DATA', $sub);
+    }
+
+    /** A folder for things the app can make again (compiled templates, thumbnails): ~/.cache/<id>[/$sub]. */
+    public static function CacheDir(string $sub = ''): string
+    {
+        return self::Folder('PHPXE_CACHE', $sub);
+    }
+
+    /** The app's own files (read-only in a built app). */
+    public static function AppDir(): string
+    {
+        return (string)getenv('PHPXE_APP_ROOT');
+    }
+
+    /** What the app was started with (e.g. files to open). */
+    public static function Args(): array
+    {
+        return (array)json_decode((string)getenv('PHPXE_ARGS'), true);
+    }
+
+    // region Windows
+
+    /** Opens another window on a page of the app ("/notes/3"); returns its label. */
+    public static function OpenWindow(string $url, array $options = []): string
+    {
+        return (string)self::Call('window.open', ['url' => $url] + $options);
+    }
+
+    public static function CloseWindow(?string $label = null): void
+    {
+        self::Call('window.close', self::Label($label));
+    }
+
+    public static function SetTitle(string $title, ?string $label = null): void
+    {
+        self::Call('window.setTitle', ['title' => $title] + self::Label($label));
+    }
+
+    /** [['label' => 'main', 'title' => '…'], …] */
+    public static function Windows(): array
+    {
+        return (array)self::Call('window.list');
+    }
+
+    /** Sends an event to the windows' pages (phpxe.on(name, fn) there); one window with $label. */
+    public static function Emit(string $name, mixed $data = null, ?string $label = null): void
+    {
+        self::Call('events.emit', ['name' => $name, 'data' => $data] + self::Label($label));
+    }
+
+    public static function Quit(): void
+    {
+        self::Call('app.quit');
+    }
+
+    // endregion
+
+    // region Dialogs
+
+    /**
+     * Asks for a file to open; null when cancelled. Options: title, path (start folder), filters
+     * ([['name' => 'Images', 'extensions' => ['png', 'jpg']]]).
+     */
+    public static function OpenFile(array $options = []): ?string
+    {
+        $paths = self::Call('dialog.open', ['multiple' => false] + $options);
+        return $paths[0] ?? null;
+    }
+
+    /** Asks for files to open; [] when cancelled. */
+    public static function OpenFiles(array $options = []): array
+    {
+        return (array)self::Call('dialog.open', ['multiple' => true] + $options);
+    }
+
+    public static function OpenFolder(array $options = []): ?string
+    {
+        $paths = self::Call('dialog.open', ['directory' => true, 'multiple' => false] + $options);
+        return $paths[0] ?? null;
+    }
+
+    /** Asks where to save; null when cancelled. Options: title, path, name (suggested file name), filters. */
+    public static function SaveFile(array $options = []): ?string
+    {
+        $path = self::Call('dialog.save', $options);
+        return is_string($path) ? $path : null;
+    }
+
+    /**
+     * A message box. Options: title, kind (info|warning|error), buttons (ok|okcancel|yesno). Returns true for
+     * OK/Yes, false for Cancel/No.
+     */
+    public static function Message(string $message, array $options = []): bool
+    {
+        return (bool)self::Call('dialog.message', ['message' => $message] + $options);
+    }
+
+    // endregion
+
+    // region The OS
+
+    public static function Notify(string $title, string $body = ''): void
+    {
+        self::Call('notify', ['title' => $title, 'body' => $body]);
+    }
+
+    public static function GetClipboard(): string
+    {
+        return (string)self::Call('clipboard.read');
+    }
+
+    public static function SetClipboard(string $text): void
+    {
+        self::Call('clipboard.write', ['text' => $text]);
+    }
+
+    /** Opens a web address in the browser, or a file or folder in the app the OS uses for it. */
+    public static function OpenExternal(string $target): void
+    {
+        self::Call('shell.open', ['target' => $target]);
+    }
+
+    // endregion
+
+    /** Any launcher command ("window.maximize", ['on' => true]); throws DesktopException with the launcher's reason. */
+    public static function Call(string $command, array $args = []): mixed
+    {
+        $socket = (string)getenv('PHPXE_CONTROL');
+        if (!self::IsDesktop() || $socket === '')
+            throw new DesktopException('This app isn\'t running in phpxe-desktop.');
+        $conn = @stream_socket_client('unix://' . $socket, $code, $error, 5);
+        if ($conn === false)
+            throw new DesktopException("Can't reach the app's window: $error");
+        stream_set_timeout($conn, 3600);
+        fwrite($conn, json_encode(['token' => (string)getenv('PHPXE_TOKEN'), 'cmd' => $command, 'args' => (object)$args], JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR) . "\n");
+        $line = fgets($conn);
+        fclose($conn);
+        $reply = is_string($line) ? json_decode($line, true) : null;
+        if (!is_array($reply))
+            throw new DesktopException("The app's window didn't answer.");
+        if (empty($reply['ok']))
+            throw new DesktopException((string)($reply['error'] ?? 'It failed.'));
+        return $reply['result'] ?? null;
+    }
+
+    private static function Folder(string $env, string $sub): string
+    {
+        $base = (string)getenv($env);
+        if ($base === '')
+            throw new DesktopException('This app isn\'t running in phpxe-desktop.');
+        $path = $sub === '' ? $base : $base . '/' . trim($sub, '/');
+        if (!is_dir($path))
+            @mkdir($path, 0775, true);
+        return $path;
+    }
+
+    private static function Label(?string $label): array
+    {
+        return $label === null ? [] : ['label' => $label];
+    }
+}

@@ -1,0 +1,74 @@
+# Static PHP runtimes to bundle into apps: one binary with the extensions compiled in, built with static-php-cli,
+# published as the "runtimes" release (phpxe-desktop runtime fetch 8.3 downloads them).
+name: Static PHP
+
+on:
+  workflow_dispatch:
+    inputs:
+      php:
+        description: PHP versions (minor), space-separated
+        default: "8.3 8.4"
+      extensions:
+        description: Extensions, comma-separated
+        default: "bcmath,ctype,curl,dom,exif,fileinfo,filter,gd,iconv,intl,mbstring,opcache,openssl,pdo,pdo_sqlite,phar,session,simplexml,sodium,sqlite3,tokenizer,xml,xmlreader,xmlwriter,zip,zlib"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: static-php-cli
+        run: |
+          arch=$(uname -m)
+          curl -fsSL -o spc "https://dl.static-php.dev/static-php-cli/spc-bin/nightly/spc-linux-$arch"
+          chmod +x spc
+          ./spc --version
+      - name: Build
+        env:
+          PHPS: ${{ inputs.php }}
+          EXTS: ${{ inputs.extensions }}
+        run: |
+          set -euo pipefail
+          arch=$(uname -m)
+          mkdir -p out
+          for v in $PHPS; do
+            rm -rf buildroot source downloads
+            ./spc download --with-php="$v" --for-extensions="$EXTS" --prefer-pre-built
+            ./spc doctor --auto-fix
+            ./spc build "$EXTS" --build-cli
+            rt="rt-$v"
+            rm -rf "$rt" && mkdir -p "$rt/bin"
+            cp buildroot/bin/php "$rt/bin/php"
+            "$rt/bin/php" -n -r 'echo json_encode(["version" => PHP_VERSION, "extensions" => array_map("strtolower", get_loaded_extensions()), "kind" => "static", "target" => php_uname("m") . "-linux"], JSON_PRETTY_PRINT), "\n";' > "$rt/runtime.json"
+            cat "$rt/runtime.json"
+            tar -czf "out/php-$v-static-linux-$arch.tar.gz" -C "$rt" .
+            (cd out && sha256sum "php-$v-static-linux-$arch.tar.gz" > "php-$v-static-linux-$arch.tar.gz.sha256")
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: runtimes-${{ matrix.os }}
+          path: out/*
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+      - name: The "runtimes" release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          gh release view runtimes -R "$REPO" >/dev/null 2>&1 || \
+            gh release create runtimes -R "$REPO" --title "PHP runtimes" --notes "Static PHPs to bundle into apps: phpxe-desktop runtime fetch 8.3" --prerelease
+          gh release upload runtimes out/* -R "$REPO" --clobber

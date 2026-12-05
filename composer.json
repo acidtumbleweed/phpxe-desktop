@@ -1,0 +1,15 @@
+{
+    "name": "acidtumbleweed/phpxe-desktop",
+    "description": "PHP side of phpxe-desktop: talk to the app's windows and the OS (dialogs, notifications, clipboard, windows) from a phpxe app running as a desktop app.",
+    "type": "library",
+    "license": "MIT",
+    "require": {
+        "php": ">=8.2"
+    },
+    "autoload": {
+        "psr-4": { "Phpxe\\Desktop\\": "php/src/" }
+    },
+    "archive": {
+        "exclude": ["/launcher", "/examples", "/docs", "/.github"]
+    }
+}

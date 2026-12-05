@@ -1,0 +1,80 @@
+<?php
+
+// The e2e app: the page runs every bridge call, PHP every control call, and the results land in E2E_REPORT.
+
+use Phpxe\Desktop\Desktop;
+
+$path = parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH);
+$report = getenv('E2E_REPORT');
+$add = function (string $key, mixed $value) use ($report) {
+    $fp = fopen($report . '.lock', 'c');
+    flock($fp, LOCK_EX);
+    $all = is_file($report) ? json_decode(file_get_contents($report), true) : [];
+    $all[$key] = $value;
+    file_put_contents($report, json_encode($all, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES));
+    flock($fp, LOCK_UN);
+};
+
+if ($path === '/report') {
+    foreach (json_decode(file_get_contents('php://input'), true) as $k => $v)
+        $add("js.$k", $v);
+    exit('ok');
+}
+if ($path === '/php') {
+    $r = [];
+    $r['isDesktop'] = Desktop::IsDesktop();
+    $r['dataDir'] = Desktop::DataDir() === getenv('PHPXE_DATA');
+    $r['args'] = Desktop::Args();
+    Desktop::SetClipboard('from php');
+    $r['clipboard'] = Desktop::GetClipboard();
+    $r['windows'] = array_column(Desktop::Windows(), 'label');
+    Desktop::SetTitle('Title from PHP');
+    Desktop::Emit('hello', ['from' => 'php']);
+    try { Desktop::Call('nope'); } catch (\Phpxe\Desktop\DesktopException $e) { $r['unknown'] = $e->getMessage(); }
+    $bad = @stream_socket_client('unix://' . getenv('PHPXE_CONTROL'));
+    fwrite($bad, json_encode(['token' => 'wrong', 'cmd' => 'app.info']) . "\n");
+    $r['wrongToken'] = json_decode(fgets($bad), true)['error'] ?? null;
+    file_put_contents(Desktop::DataDir('files') . '/hello.txt', 'mounted');
+    $add('php', $r);
+    header('Content-Type: application/json');
+    exit(json_encode($r));
+}
+if ($path === '/second') {
+    echo '<!doctype html><title>Second</title><p>second</p><script>
+      phpxe.window.list().then(l => fetch("/report", {method: "POST", body: JSON.stringify({secondWindow: {label: phpxe.label, windows: l.map(w => w.label)}})}))
+        .then(() => phpxe.window.close());
+    </script>';
+    exit;
+}
+?><!doctype html>
+<title>e2e</title>
+<p id="s">running</p>
+<script>
+(async () => {
+  const r = {};
+  const t = async (k, f) => { document.getElementById('s').textContent = 'at ' + k; try { r[k] = await f(); } catch (e) { r[k] = 'ERROR ' + e.message; } };
+  r.origin = location.origin;
+  r.cookieHidden = document.cookie.indexOf('phpxe_token') === -1;
+  r.query = location.search;
+  await t('info', () => phpxe.app.info().then(i => ({id: i.id, dev: i.dev, hasData: !!i.data})));
+  await t('clipboard', async () => { await phpxe.clipboard.write('from js'); return phpxe.clipboard.read(); });
+  let got = null;
+  phpxe.on('hello', d => { got = d; });
+  await t('php', () => fetch('/php').then(x => x.json()).then(x => x.windows));
+  await new Promise(ok => setTimeout(ok, 300));
+  r.event = got;
+  r.title = document.title;
+  await t('shellFile', () => phpxe.shell.open('/etc/hostname').then(() => 'opened'));
+  await t('devtools', () => phpxe.window.devtools().then(() => 'opened'));
+  await t('openOther', () => phpxe.window.open('https://example.com/'));
+  await t('mount', () => fetch('/files/hello.txt').then(x => x.text()));
+  await t('mountEscape', () => fetch('/files/..%2f..%2f..%2fetc/passwd').then(x => x.status));
+  await t('phpSource', () => fetch('/index.php').then(x => x.text()).then(x => x.includes(['$add', '= function'].join(' ')) ? 'LEAKED' : 'run'));
+  await t('second', () => phpxe.window.open('/second', {label: 'two', width: 400, height: 300}));
+  await new Promise(ok => setTimeout(ok, 2500));
+  await t('afterClose', () => phpxe.window.list().then(l => l.map(w => w.label)));
+  await fetch('/report', {method: 'POST', body: JSON.stringify(r)});
+  document.getElementById('s').textContent = 'done';
+  setTimeout(() => phpxe.app.quit(), 300);
+})();
+</script>

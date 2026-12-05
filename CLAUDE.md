@@ -1,0 +1,39 @@
+# phpxe-desktop: notes for Claude
+
+Desktop apps built with phpxe (and xepress): one executable file per app. Rust launcher (launcher/, tao + wry, the OS
+webview: WebKitGTK 4.1 on Linux) + PHP's built-in server + a PHP library (php/src, composer
+`acidtumbleweed/phpxe-desktop`). Linux first; Windows/macOS later. README.md has the map and every manifest key.
+
+- **One binary, two roles**: `main.rs` looks for a payload at the end of its own file (`payload::find`: trailer
+  `[zip len u64 LE][sha256][PHPXEAP1]`): with one it's that app (`launch::app_main`), without it's the CLI (`cli.rs`).
+  `build` = this launcher's own bytes (`payload::launcher_bytes`) + a zip of `app/…` (+ `runtime/…` when bundled).
+- **Manifest** = `manifest.rs` (`phpxe-desktop.json`, serde camelCase, `deny_unknown_fields`): a new key = a field
+  there + `check()` if it can be wrong + the README table (+ `examples/hello` if the template should show it).
+  Placeholders in env/mounts/folders = `Places::expand` ({data} {cache} {app} {home} {downloads} {version} {hash}).
+- **Unpacking**: `~/.cache/<id>/versions/<hash16>/` once (`.complete`), `.running` pids keep a version folder from being
+  removed by a newer one. Never write into it at run time: data = `{data}` (~/.local/share/<id>), cache = `{cache}`.
+- **PHP**: bundled = `runtime/` (`runtime::bundled`: `-n`, or `-c php.ini -d extension_dir=ext` + `PHP_INI_SCAN_DIR=`
+  + `LD_LIBRARY_PATH=lib` for packed ones); system = `runtimes.json` (user over /etc, or `$PHPXE_RUNTIMES`; default
+  first, else newest that fits; probes cached in ~/.cache/phpxe-desktop/probes.json). Requirements = `Php::problems`
+  (version ranges in `version.rs`, same rules as xepress plugin `requires`). Runtimes to bundle live in
+  ~/.local/share/phpxe-desktop/runtimes (`package::stored`): `runtime pack` (`pack.rs`: binary + ini-loaded extensions in
+  order + ldd libraries minus glibc's) or `runtime import/fetch` (static ones from the Static PHP workflow's
+  `runtimes` release).
+- **Server** (`server.rs`): `php -S 127.0.0.1:<port> -t docroot router.php`, own process group + PDEATHSIG, port
+  stable per id (`stable_port`) so the webview's storage stays, workers 4. `assets/router.php`: Host check, token
+  (`?__phpxe=` → HttpOnly cookie → 303), mounts (realpath inside), docroot files (never .php), else the entry. It
+  loads `Desktop.php` (copied to `{cache}/run/` by `support_files`). Env for PHP = `server::environment` (PHPXE_*).
+- **Windows** (`app.rs`): tao event loop with `UserEvent`s; each window a wry WebView (`build_gtk` into
+  `default_vbox`), one `WebContext` (data in `{cache}/webview`). Page → `window.phpxe` (`assets/bridge.js`, injected
+  only on the app's origin) → ipc → `App::command`. PHP → control socket (`launch::control_path`: in
+  $XDG_RUNTIME_DIR, 0600, short name; JSON lines with the run's token; `app.activate` without one = a second start)
+  → the same `App::command` with `trusted = true`. **A new command** = a branch in `App::command` + bridge.js (if
+  pages get it) + `Desktop.php` (if PHP gets it) + README tables + the e2e app. Pages may never open files/programs
+  (`shell.open` is http(s)/mailto for them); keep that line.
+- **Install** (`install.rs`, Linux): copy + `~/.local/bin` symlink + .desktop (`exec_quote`) + hicolor icon + mime
+  XML, all listed in `installed.json` so `--uninstall` removes exactly those; `--system` = /opt + /usr/local (root).
+- Tests (must stay green): `cd launcher && cargo test`; `tests/e2e.sh launcher/target/release/phpxe-desktop` (needs
+  xvfb-run, dbus-launch, php: builds tests/e2e/app, runs every bridge/control call, install/uninstall, a bundled PHP).
+  Screenshots: `xvfb-run -a -s "-screen 0 1200x800x24" bash -c 'dbus-launch --exit-with-session <app> & sleep 8;
+  import -window root out.png; kill %1'`. Never `rm -rf $HOME` in tests: point HOME at a temp folder.
+- Keep the release launcher small (profile.release: opt-level s, lto, strip, panic abort); it's in every app.

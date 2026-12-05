@@ -1,0 +1,312 @@
+//! A built file installs itself (Linux): `<app> --install` copies it into place, adds a command, a menu entry
+//! (.desktop), its icon and its file types; `--uninstall` takes exactly those away again (recorded in installed.json).
+//! `--system` does the same for everyone under /opt and /usr/local (as root).
+
+use crate::manifest::{Manifest, Places};
+use crate::runtime::Php;
+use crate::server;
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Installed {
+    pub id: String,
+    pub version: String,
+    /// The installed copy of the app's file.
+    pub file: PathBuf,
+    pub system: bool,
+    /// Everything the install added, removed again on uninstall.
+    pub files: Vec<PathBuf>,
+}
+
+struct Places2 {
+    base: PathBuf,
+    bin: PathBuf,
+    applications: PathBuf,
+    icons: PathBuf,
+    mime: PathBuf,
+}
+
+fn places(m: &Manifest, system: bool) -> Places2 {
+    if system {
+        let share = PathBuf::from("/usr/local/share");
+        return Places2 {
+            base: PathBuf::from("/opt/phpxe-desktop").join(&m.id),
+            bin: "/usr/local/bin".into(),
+            applications: share.join("applications"),
+            icons: share.join("icons/hicolor"),
+            mime: share.join("mime"),
+        };
+    }
+    let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/tmp"));
+    let share = dirs::data_dir().unwrap_or_else(|| home.join(".local/share"));
+    Places2 {
+        base: share.join("phpxe-desktop/apps").join(&m.id),
+        bin: home.join(".local/bin"),
+        applications: share.join("applications"),
+        icons: share.join("icons/hicolor"),
+        mime: share.join("mime"),
+    }
+}
+
+/// Is it installed (for this user first, else for everyone)?
+pub fn installed(m: &Manifest) -> Option<Installed> {
+    [false, true].into_iter().find_map(|system| {
+        let text = fs::read_to_string(places(m, system).base.join("installed.json")).ok()?;
+        serde_json::from_str(&text).ok()
+    })
+}
+
+fn is_root() -> bool {
+    unsafe { libc::geteuid() == 0 }
+}
+
+pub fn install(m: &Manifest, file: &Path, app: &Places, php: &Php, system: bool) -> Result<PathBuf> {
+    if system && !is_root() {
+        bail!("installing for everyone needs root: sudo {} --install --system", file.display());
+    }
+    let p = places(m, system);
+    let mut files = Vec::new();
+    let command = m.command();
+    fs::create_dir_all(&p.base).with_context(|| format!("can't create {}", p.base.display()))?;
+
+    // The file itself.
+    let target = p.base.join(&command);
+    if fs::canonicalize(file).ok() != fs::canonicalize(&target).ok() {
+        let tmp = p.base.join(format!(".{command}.partial"));
+        fs::copy(file, &tmp).with_context(|| format!("can't copy to {}", tmp.display()))?;
+        set_mode(&tmp, 0o755)?;
+        fs::rename(&tmp, &target)?;
+    }
+
+    // The command.
+    fs::create_dir_all(&p.bin)?;
+    let link = p.bin.join(&command);
+    if let Ok(meta) = fs::symlink_metadata(&link) {
+        let ours = meta.file_type().is_symlink() && fs::read_link(&link).map(|t| t.starts_with(&p.base)).unwrap_or(false);
+        if !ours {
+            bail!("{} already exists and isn't this app's: set install.command to another name", link.display());
+        }
+        fs::remove_file(&link)?;
+    }
+    std::os::unix::fs::symlink(&target, &link)?;
+    files.push(link.clone());
+
+    // The icon.
+    let mut icon_name = None;
+    if let Some(icon) = &m.window.icon {
+        let src = app.app.join(icon);
+        let (dir, ext) = if icon.to_lowercase().ends_with(".svg") {
+            ("scalable".to_string(), "svg")
+        } else {
+            let size = png_size(&src).map(|(w, h)| if w == h { w } else { 256 }).unwrap_or(256);
+            (format!("{size}x{size}"), "png")
+        };
+        let to = p.icons.join(dir).join("apps").join(format!("{}.{ext}", m.id));
+        fs::create_dir_all(to.parent().unwrap())?;
+        fs::copy(&src, &to).with_context(|| format!("the icon {icon} can't be copied"))?;
+        files.push(to);
+        icon_name = Some(m.id.clone());
+    }
+
+    // Its own file types.
+    let mut mime_types = m.install.mime_types.clone();
+    if !m.install.types.is_empty() {
+        let mut xml = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<mime-info xmlns=\"http://www.freedesktop.org/standards/shared-mime-info\">\n");
+        for t in &m.install.types {
+            xml += &format!(
+                "  <mime-type type=\"{}\">\n    <comment>{}</comment>\n    <glob pattern=\"{}\"/>\n  </mime-type>\n",
+                xml_escape(&t.mime),
+                xml_escape(if t.comment.is_empty() { &m.name } else { &t.comment }),
+                xml_escape(&t.glob)
+            );
+            if !mime_types.contains(&t.mime) {
+                mime_types.push(t.mime.clone());
+            }
+        }
+        xml += "</mime-info>\n";
+        let to = p.mime.join("packages").join(format!("{}.xml", m.id));
+        fs::create_dir_all(to.parent().unwrap())?;
+        fs::write(&to, xml)?;
+        files.push(to);
+    }
+
+    // The menu entry.
+    let field = |s: &str| s.replace(['\n', '\r'], " ");
+    let mut entry = format!(
+        "[Desktop Entry]\nType=Application\nName={}\nExec={}{}\nTerminal=false\nStartupWMClass={}\nX-Phpxe-Desktop-Version={}\n",
+        field(&m.name),
+        exec_quote(&target),
+        if mime_types.is_empty() { "" } else { " %F" },
+        m.id,
+        field(&m.version)
+    );
+    if !m.description.is_empty() {
+        entry += &format!("Comment={}\n", field(&m.description));
+    }
+    if let Some(i) = &icon_name {
+        entry += &format!("Icon={i}\n");
+    }
+    let categories = if m.install.categories.is_empty() { vec!["Utility".to_string()] } else { m.install.categories.clone() };
+    entry += &format!("Categories={};\n", categories.join(";"));
+    if !mime_types.is_empty() {
+        entry += &format!("MimeType={};\n", mime_types.join(";"));
+    }
+    let desktop = p.applications.join(format!("{}.desktop", m.id));
+    fs::create_dir_all(&p.applications)?;
+    fs::write(&desktop, entry)?;
+    set_mode(&desktop, 0o755)?;
+    files.push(desktop);
+
+    refresh(&p);
+    let record = Installed { id: m.id.clone(), version: m.version.clone(), file: target.clone(), system, files };
+    fs::write(p.base.join("installed.json"), serde_json::to_string_pretty(&record)?)?;
+
+    if let Some(script) = &m.install.after_install {
+        hook(m, app, php, script, "after install");
+    }
+    if !system && !path_has(&p.bin) {
+        eprintln!("Note: {} isn't on your PATH, so the command `{command}` only works by its full path (the menu entry works).", p.bin.display());
+    }
+    Ok(target)
+}
+
+pub fn uninstall(m: &Manifest, app: &Places, php: Option<&Php>, purge: bool) -> Result<()> {
+    let Some(rec) = installed(m) else {
+        if purge {
+            remove_data(app);
+            println!("{}'s data is removed (it wasn't installed).", m.name);
+            return Ok(());
+        }
+        bail!("{} isn't installed", m.name);
+    };
+    if rec.system && !is_root() {
+        bail!("it's installed for everyone: sudo {} --uninstall", rec.file.display());
+    }
+    if let (Some(script), Some(php)) = (&m.install.before_uninstall, php) {
+        hook(m, app, php, script, "before uninstall");
+    }
+    let p = places(m, rec.system);
+    for f in &rec.files {
+        let _ = fs::remove_file(f);
+    }
+    refresh(&p);
+    let _ = fs::remove_dir_all(&p.base);
+    if purge {
+        remove_data(app);
+    }
+    println!("{} is uninstalled{}.", m.name, if purge { ", with its data" } else { " (its data stays; --purge removes it)" });
+    Ok(())
+}
+
+fn remove_data(app: &Places) {
+    let _ = fs::remove_dir_all(&app.data);
+    let _ = fs::remove_dir_all(&app.cache);
+}
+
+/// The first run of a file that isn't installed: offer it once (install.prompt).
+pub fn maybe_offer(m: &Manifest, file: &Path, app: &Places, php: &Php) {
+    if !m.install.prompt || installed(m).is_some() {
+        return;
+    }
+    let declined = app.data.join(".install-declined");
+    if declined.exists() {
+        return;
+    }
+    let yes = rfd::MessageDialog::new()
+        .set_title(format!("Install {}?", m.name))
+        .set_description(format!("Add {} to your applications, so you can start it from the menu like any other app?", m.name))
+        .set_buttons(rfd::MessageButtons::YesNo)
+        .show();
+    if matches!(yes, rfd::MessageDialogResult::Yes) {
+        if let Err(e) = install(m, file, app, php, false) {
+            let _ = rfd::MessageDialog::new().set_title(&m.name).set_description(format!("It couldn't be installed: {e:#}")).set_level(rfd::MessageLevel::Error).show();
+        }
+    } else {
+        let _ = fs::create_dir_all(&app.data);
+        let _ = fs::write(declined, "");
+    }
+}
+
+/// Runs an install hook: a PHP script of the app, with the app's environment.
+fn hook(m: &Manifest, app: &Places, php: &Php, script: &str, when: &str) {
+    let _ = server::folders(m, app);
+    let mut c = php.command();
+    c.arg(app.app.join(script)).current_dir(&app.app);
+    let opts = server::Options { dev: false, control: PathBuf::new(), args: vec![] };
+    for (k, v) in server::environment(m, app, "", &opts) {
+        c.env(k, v);
+    }
+    c.env("PHPXE_DESKTOP", "0").env("PHPXE_HOOK", when);
+    match c.status() {
+        Ok(s) if s.success() => {}
+        Ok(s) => eprintln!("Warning: the {when} script ({script}) failed ({s})"),
+        Err(e) => eprintln!("Warning: the {when} script ({script}) couldn't run: {e}"),
+    }
+}
+
+fn refresh(p: &Places2) {
+    let quiet = |cmd: &str, args: &[&Path]| {
+        let _ = Command::new(cmd).args(args).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    };
+    if p.mime.join("packages").is_dir() {
+        quiet("update-mime-database", &[&p.mime]);
+    }
+    quiet("update-desktop-database", &[&p.applications]);
+    let _ = Command::new("gtk-update-icon-cache").arg("-q").arg("-t").arg("-f").arg(&p.icons).stdout(Stdio::null()).stderr(Stdio::null()).status();
+}
+
+fn set_mode(p: &Path, mode: u32) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(p, fs::Permissions::from_mode(mode))?;
+    Ok(())
+}
+
+fn path_has(dir: &Path) -> bool {
+    std::env::var_os("PATH").map(|p| std::env::split_paths(&p).any(|d| d == dir)).unwrap_or(false)
+}
+
+/// A path for a .desktop Exec line: quoted, with the characters the spec reserves escaped.
+fn exec_quote(p: &Path) -> String {
+    let s = p.to_string_lossy();
+    let mut out = String::from("\"");
+    for c in s.chars() {
+        if matches!(c, '"' | '`' | '$' | '\\') {
+            out.push('\\');
+        }
+        if c == '%' {
+            out.push('%');
+        }
+        out.push(c);
+    }
+    out.push('"');
+    // The .desktop format escapes backslashes once more.
+    out.replace('\\', "\\\\")
+}
+
+fn xml_escape(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+
+pub fn png_size(p: &Path) -> Option<(u32, u32)> {
+    let b = fs::read(p).ok()?;
+    if b.len() < 24 || &b[1..4] != b"PNG" {
+        return None;
+    }
+    Some((u32::from_be_bytes(b[16..20].try_into().ok()?), u32::from_be_bytes(b[20..24].try_into().ok()?)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quoting() {
+        assert_eq!(exec_quote(Path::new("/home/a b/x")), "\"/home/a b/x\"");
+        assert_eq!(exec_quote(Path::new("/x/$y")), "\"/x/\\\\$y\"");
+        assert_eq!(xml_escape("a<b&\"c"), "a&lt;b&amp;&quot;c");
+    }
+}

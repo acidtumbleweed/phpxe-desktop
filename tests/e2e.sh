@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# End to end, under a virtual display: build the e2e app into one file, run it (every bridge and control call),
+# install and uninstall it, then the same app with a bundled PHP packed from this computer's.
+#   tests/e2e.sh [path/to/phpxe-desktop]
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+bin=${1:-$root/launcher/target/debug/phpxe-desktop}
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+export HOME=$work/home
+unset XDG_DATA_HOME XDG_CACHE_HOME XDG_CONFIG_HOME XDG_RUNTIME_DIR PHPXE_RUNTIMES
+mkdir -p "$HOME"
+data=$HOME/.local/share/dev.phpxe.e2e
+fail=0
+
+run_app() { # file, args…
+    rm -f "$data/report.json"
+    timeout 60 xvfb-run -a -s "-screen 0 1024x768x24" dbus-launch --exit-with-session "$@" >"$work/app.log" 2>&1 || true
+    if ! php "$root/tests/e2e/check.php" "$data/report.json"; then
+        fail=1
+        grep -v -i "egl\|a11y\|mesa\|dri" "$work/app.log" | tail -20 || true
+    fi
+}
+
+echo "== build (system PHP)"
+"$bin" build "$root/tests/e2e/app" -o "$work/e2e"
+"$bin" inspect "$work/e2e"
+echo "== run"
+run_app "$work/e2e"
+
+echo "== install"
+"$work/e2e" --install
+for f in "$HOME/.local/bin/phpxe-desktop-e2e" "$HOME/.local/share/applications/dev.phpxe.e2e.desktop" \
+         "$HOME/.local/share/mime/packages/dev.phpxe.e2e.xml" "$data/hook-after-install"; do
+    if [ -e "$f" ]; then echo "ok   $f"; else echo "FAIL missing $f"; fail=1; fi
+done
+grep -q '^MimeType=application/x-phpxe-e2e;$' "$HOME/.local/share/applications/dev.phpxe.e2e.desktop" && echo "ok   MimeType" || { echo "FAIL MimeType"; fail=1; }
+"$work/e2e" --where | grep -q "installed:" && echo "ok   --where knows" || { echo "FAIL --where"; fail=1; }
+echo "== uninstall"
+"$work/e2e" --uninstall
+for f in "$HOME/.local/bin/phpxe-desktop-e2e" "$HOME/.local/share/applications/dev.phpxe.e2e.desktop" "$HOME/.local/share/phpxe-desktop/apps/dev.phpxe.e2e"; do
+    if [ -e "$f" ]; then echo "FAIL still there: $f"; fail=1; else echo "ok   removed $f"; fi
+done
+[ -e "$data/hook-before-uninstall" ] && echo "ok   before-uninstall hook" || { echo "FAIL before-uninstall hook"; fail=1; }
+"$work/e2e" --uninstall --purge >/dev/null
+[ -e "$data" ] && { echo "FAIL --purge left $data"; fail=1; } || echo "ok   --purge"
+
+echo "== bundled PHP (packed from $(command -v php))"
+"$bin" runtime pack "$(command -v php)" --name e2e-php
+"$bin" build "$root/tests/e2e/app" --mode bundled --runtime e2e-php -o "$work/e2e-bundled"
+"$bin" inspect "$work/e2e-bundled" | grep PHP
+# No PHP on the PATH at all: it must still run.
+PATH=/usr/sbin:/sbin:/bin:/usr/bin.none run_app env PATH=/usr/bin "$work/e2e-bundled" || true
+
+if [ "$fail" = 0 ]; then echo "All passed."; else echo "Something failed."; exit 1; fi

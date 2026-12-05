@@ -1,0 +1,17 @@
+{
+    "id": "dev.phpxe.e2e",
+    "name": "phpxe-desktop e2e",
+    "php": { "version": ">=8.1", "extensions": ["json"] },
+    "window": { "width": 800, "height": 600 },
+    "env": { "E2E_REPORT": "{data}/report.json" },
+    "mounts": { "/files": "{data}/files" },
+    "folders": ["{data}/files"],
+    "build": { "mode": "system", "exclude": ["*.md"] },
+    "install": {
+        "categories": ["Development"],
+        "types": [{ "mime": "application/x-phpxe-e2e", "glob": "*.e2e", "comment": "e2e file" }],
+        "openUrl": "/?open={path}",
+        "afterInstall": "hooks/installed.php",
+        "beforeUninstall": "hooks/uninstalling.php"
+    }
+}

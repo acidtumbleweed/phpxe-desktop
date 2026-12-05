@@ -1,0 +1,6 @@
+/launcher/target/
+/examples/*/vendor/
+/examples/*/build/
+/examples/*/dist/
+/examples/xepress/app/
+/dist/

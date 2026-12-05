@@ -1,0 +1,146 @@
+//! Starting an app: a built single file (its payload unpacked into the cache) or a folder while developing.
+
+use crate::app::{self, UserEvent};
+use crate::manifest::{self, Manifest, Places};
+use crate::payload::{self, Payload};
+use crate::runtime::{self, Php};
+use crate::{install, server};
+use anyhow::{Context, Result, bail};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use tao::event_loop::EventLoopProxy;
+
+pub struct Launch {
+    pub manifest: Manifest,
+    pub app_dir: PathBuf,
+    pub php: Php,
+    pub dev: bool,
+    pub args: Vec<String>,
+    /// The package's hash ("" while developing).
+    pub hash: String,
+    pub on_start: Option<Box<dyn FnOnce(EventLoopProxy<UserEvent>)>>,
+}
+
+/// Runs the app until its last window closes. Never returns on success.
+pub fn launch(l: Launch) -> Result<()> {
+    let m = l.manifest;
+    let mut places = Places::for_app(&m, l.app_dir);
+    places.hash = l.hash;
+    let control = control_path(&m.id, l.dev)?;
+    if !l.dev && m.single_instance && app::activate_running(&control, &l.args) {
+        std::process::exit(0);
+    }
+    let problems = l.php.problems(&m.php);
+    if !problems.is_empty() {
+        bail!("{} can't run with this PHP: {}", m.name, problems.join("; "));
+    }
+    let listener = app::control_listener(&control)?;
+    let opts = server::Options { dev: l.dev, control: control.clone(), args: l.args.clone() };
+    let server = server::start(&l.php, &m, &places, &opts)?;
+    let start = match (&m.install.open_url, l.args.iter().find(|a| !a.starts_with('-'))) {
+        (Some(pattern), Some(file)) => app::open_url(pattern, file),
+        _ => m.start.clone(),
+    };
+    if l.dev {
+        eprintln!("{} is running on {} with {} {}", m.name, server.origin(), l.php.source, l.php.version);
+    }
+    app::run(app::Config {
+        manifest: m,
+        places,
+        server,
+        dev: l.dev,
+        start,
+        control,
+        control_listener: listener,
+        on_start: l.on_start,
+    })
+}
+
+/// The app's control socket: short (a socket path has a ~100 byte limit) and private: in $XDG_RUNTIME_DIR, else a
+/// folder of this user's own in /tmp. The same for every run of the app, so a second start finds the first.
+pub fn control_path(id: &str, dev: bool) -> Result<PathBuf> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let uid = unsafe { libc::getuid() };
+    let dir = match dirs::runtime_dir() {
+        Some(d) => d.join("phpxe-desktop"),
+        None => std::env::temp_dir().join(format!("phpxe-desktop-{uid}")),
+    };
+    std::fs::create_dir_all(&dir)?;
+    let meta = std::fs::metadata(&dir)?;
+    if meta.uid() != uid {
+        bail!("{} belongs to someone else", dir.display());
+    }
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in id.bytes() {
+        h = (h ^ b as u64).wrapping_mul(0x100000001b3);
+    }
+    Ok(dir.join(format!("{:012x}{}.sock", h & 0xffff_ffff_ffff, if dev { "-dev" } else { "" })))
+}
+
+/// The manifest inside a built file, read without unpacking it.
+pub fn payload_manifest(p: &Payload) -> Result<Manifest> {
+    let mut zip = zip::ZipArchive::new(payload::Slice::open(p)?).context("the app inside this file can't be read")?;
+    let mut text = String::new();
+    zip.by_name(&format!("app/{}", manifest::FILE)).context("this file has no app manifest")?.read_to_string(&mut text)?;
+    Manifest::parse(&text)
+}
+
+/// The unpacked app of a built file: (manifest, its version folder).
+pub fn unpack(p: &Payload) -> Result<(Manifest, PathBuf)> {
+    let m = payload_manifest(p)?;
+    let root = dirs::cache_dir().unwrap_or_else(|| PathBuf::from("/tmp")).join(&m.id).join("versions");
+    let dir = payload::unpack(p, &root)?;
+    payload::mark_running(&dir);
+    Ok((m, dir))
+}
+
+/// The PHP for an unpacked app: its own when it carries one, else this computer's.
+pub fn php_for(m: &Manifest, version_dir: &Path) -> Result<Php> {
+    let rt = version_dir.join("runtime");
+    if rt.is_dir() { runtime::bundled(&rt) } else { runtime::system_for(&m.php) }
+}
+
+const APP_HELP: &str = "Options:
+  --install            Add it to this computer's applications (just for you)
+  --install --system   … for everyone (run with sudo)
+  --uninstall          Remove it from the applications (--purge also removes its data)
+  --where              Where it keeps its data, cache and files
+  --version            Its version
+  --help               This";
+
+/// A built file was started.
+pub fn app_main(p: Payload, args: Vec<String>) -> Result<()> {
+    let has = |f: &str| args.iter().any(|a| a == f);
+    let (m, dir) = unpack(&p)?;
+    if has("--help") {
+        println!("{} {}\n{}\n\n{APP_HELP}", m.name, m.version, m.description);
+        return Ok(());
+    }
+    if has("--version") {
+        println!("{} {}", m.name, m.version);
+        return Ok(());
+    }
+    let mut places = Places::for_app(&m, dir.join("app"));
+    places.hash = p.hash[..16].to_string();
+    if has("--where") {
+        println!("data:  {}\ncache: {}\napp:   {}", places.data.display(), places.cache.display(), places.app.display());
+        if let Some(i) = install::installed(&m) {
+            println!("installed: {} ({})", i.file.display(), if i.system { "for everyone" } else { "for you" });
+        }
+        return Ok(());
+    }
+    let php = php_for(&m, &dir);
+    if has("--uninstall") {
+        return install::uninstall(&m, &places, php.ok().as_ref(), has("--purge"));
+    }
+    if has("--install") {
+        let php = php?;
+        let to = install::install(&m, &p.file, &places, &php, has("--system"))?;
+        println!("{} is installed: {} (and in the applications menu)", m.name, to.display());
+        return Ok(());
+    }
+    let php = php?;
+    install::maybe_offer(&m, &p.file, &places, &php);
+    launch(Launch { manifest: m, app_dir: dir.join("app"), php, dev: false, args, hash: p.hash[..16].to_string(), on_start: None })
+}

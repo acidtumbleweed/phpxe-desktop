@@ -1,0 +1,361 @@
+//! `phpxe-desktop build`: an app folder → one executable file (this launcher + a zip of the app, and of PHP when
+//! it's bundled).
+
+use crate::manifest::Manifest;
+use crate::payload;
+use crate::runtime::{self, RuntimeInfo};
+use anyhow::{Context, Result, bail};
+use std::fs::{self, File};
+use std::io::{self, Cursor, Write};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use zip::write::SimpleFileOptions;
+
+/// Never packaged.
+pub const ALWAYS_EXCLUDED: &[&str] = &[".git/", ".phpxe-desktop/", "dist/", "node_modules/", "*.partial", ".DS_Store", ".idea/", ".vscode/"];
+
+pub struct BuildOptions {
+    pub mode: Option<String>,
+    pub runtime: Option<String>,
+    pub out: Option<PathBuf>,
+    pub skip_before: bool,
+}
+
+pub struct Built {
+    pub file: PathBuf,
+    pub size: u64,
+    pub files: usize,
+    pub runtime: Option<RuntimeInfo>,
+    pub mode: String,
+}
+
+pub fn build(dir: &Path, opts: &BuildOptions) -> Result<Built> {
+    let m = Manifest::load(dir)?;
+    let mode = opts.mode.clone().unwrap_or_else(|| m.build.mode.clone());
+    if !matches!(mode.as_str(), "bundled" | "system") {
+        bail!("--mode is bundled or system");
+    }
+    if !opts.skip_before {
+        for cmd in &m.build.before {
+            eprintln!("> {cmd}");
+            let status = Command::new("sh").arg("-c").arg(cmd).current_dir(dir).status().with_context(|| format!("can't run {cmd}"))?;
+            if !status.success() {
+                bail!("\"{cmd}\" failed ({status})");
+            }
+        }
+    }
+    if !dir.join(&m.entry).is_file() {
+        bail!("the app's entry {} doesn't exist", m.entry);
+    }
+
+    // The PHP to bundle, checked against what the app needs before anything is written.
+    let rt = if mode == "bundled" {
+        let source = opts.runtime.clone().or(m.build.runtime.clone().map(|r| resolve(dir, &r)));
+        let (rt_dir, _tmp) = runtime_folder(source.as_deref(), &m)?;
+        let php = runtime::bundled(&rt_dir)?;
+        let problems = php.problems(&m.php);
+        if !problems.is_empty() {
+            bail!("the PHP to bundle doesn't fit: {}", problems.join("; "));
+        }
+        let info: RuntimeInfo = serde_json::from_str(&fs::read_to_string(rt_dir.join("runtime.json"))?)?;
+        Some((rt_dir, info, _tmp))
+    } else {
+        None
+    };
+
+    let out = match &opts.out {
+        Some(o) => o.clone(),
+        None => dir.join("dist").join(m.command()),
+    };
+    if let Some(d) = out.parent() {
+        fs::create_dir_all(d)?;
+    }
+    let mut excludes: Vec<String> = ALWAYS_EXCLUDED.iter().map(|s| s.to_string()).collect();
+    excludes.extend(m.build.exclude.iter().cloned());
+    let out_abs = fs::canonicalize(out.parent().unwrap_or(dir)).unwrap_or_default().join(out.file_name().unwrap_or_default());
+
+    let mut zip_bytes = Cursor::new(Vec::new());
+    let mut count = 0;
+    {
+        let mut z = zip::ZipWriter::new(&mut zip_bytes);
+        let mut files = Vec::new();
+        walk(dir, dir, &excludes, &mut files)?;
+        for f in files {
+            if fs::canonicalize(&f).ok().as_ref() == Some(&out_abs) {
+                continue;
+            }
+            let rel = f.strip_prefix(dir)?.to_string_lossy().replace('\\', "/");
+            add_file(&mut z, &f, &format!("app/{rel}"))?;
+            count += 1;
+        }
+        if let Some((rt_dir, _, _)) = &rt {
+            let mut files = Vec::new();
+            walk(rt_dir, rt_dir, &[], &mut files)?;
+            for f in files {
+                let rel = f.strip_prefix(rt_dir)?.to_string_lossy().replace('\\', "/");
+                add_file(&mut z, &f, &format!("runtime/{rel}"))?;
+            }
+        }
+        z.finish()?;
+    }
+    let launcher = payload::launcher_bytes(&std::env::current_exe()?)?;
+    payload::write(&out, &launcher, zip_bytes.get_ref())?;
+    Ok(Built { size: fs::metadata(&out)?.len(), file: out, files: count, runtime: rt.map(|(_, i, _)| i), mode })
+}
+
+fn resolve(dir: &Path, p: &str) -> String {
+    if p.starts_with('/') || p.starts_with("~") || !dir.join(p).exists() { p.to_string() } else { dir.join(p).to_string_lossy().to_string() }
+}
+
+fn add_file<W: Write + io::Seek>(z: &mut zip::ZipWriter<W>, path: &Path, name: &str) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let meta = fs::metadata(path)?;
+    let opts = SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated)
+        .unix_permissions(meta.permissions().mode() & 0o777)
+        .large_file(meta.len() > 0xFFFF_0000);
+    z.start_file(name, opts)?;
+    io::copy(&mut File::open(path)?, z)?;
+    Ok(())
+}
+
+/// Every file under `dir` (following no symlinked folders out of it), minus the excluded ones.
+pub fn walk(root: &Path, dir: &Path, excludes: &[String], out: &mut Vec<PathBuf>) -> Result<()> {
+    let mut entries: Vec<_> = fs::read_dir(dir).with_context(|| format!("can't read {}", dir.display()))?.flatten().collect();
+    entries.sort_by_key(|e| e.file_name());
+    for e in entries {
+        let path = e.path();
+        let rel = path.strip_prefix(root)?.to_string_lossy().replace('\\', "/");
+        let meta = fs::metadata(&path);
+        let is_dir = meta.as_ref().map(|m| m.is_dir()).unwrap_or(false);
+        if excluded(&rel, is_dir, excludes) {
+            continue;
+        }
+        if is_dir {
+            if e.file_type()?.is_symlink() {
+                // A linked folder (e.g. a path repository in vendor/): its files, by their place here.
+                walk_linked(root, &path, &fs::canonicalize(&path)?, excludes, out)?;
+            } else {
+                walk(root, &path, excludes, out)?;
+            }
+        } else if meta.is_ok() {
+            out.push(path);
+        }
+    }
+    Ok(())
+}
+
+fn walk_linked(root: &Path, at: &Path, real: &Path, excludes: &[String], out: &mut Vec<PathBuf>) -> Result<()> {
+    let mut found = Vec::new();
+    // A linked package (a composer path repository) brings its files, not its own dependencies or history:
+    // the app's autoloader never reads a package's own vendor/.
+    // What it leaves out of git and of its published archives is left out here too.
+    let mut skip: Vec<String> = [".git/", "/vendor/", "/node_modules/"].iter().map(|s| s.to_string()).collect();
+    for line in fs::read_to_string(real.join(".gitignore")).unwrap_or_default().lines() {
+        let l = line.trim();
+        if !l.is_empty() && !l.starts_with('#') && !l.starts_with('!') {
+            skip.push(l.to_string());
+        }
+    }
+    if let Ok(c) = fs::read_to_string(real.join("composer.json")).map_err(anyhow::Error::from).and_then(|t| Ok(serde_json::from_str::<serde_json::Value>(&t)?)) {
+        for e in c["archive"]["exclude"].as_array().into_iter().flatten().filter_map(|v| v.as_str()) {
+            if !e.starts_with('!') {
+                skip.push(e.to_string());
+            }
+        }
+    }
+    walk(real, real, &skip, &mut found)?;
+    for f in found {
+        let rel = f.strip_prefix(real)?;
+        let place = at.join(rel);
+        let r = place.strip_prefix(root)?.to_string_lossy().replace('\\', "/");
+        if !excluded(&r, false, excludes) {
+            out.push(place);
+        }
+    }
+    Ok(())
+}
+
+/// gitignore-like: "tests/" a folder anywhere (or "a/tests/" from the root), "*.md" a name anywhere,
+/// "storage/**" or "docs/*.pdf" a path from the root.
+pub fn excluded(rel: &str, is_dir: bool, patterns: &[String]) -> bool {
+    patterns.iter().any(|p| {
+        let p = p.trim().trim_start_matches("./");
+        if p.is_empty() || p.starts_with('#') {
+            return false;
+        }
+        let (p, dir_only) = match p.strip_suffix('/') {
+            Some(d) => (d, true),
+            None => (p, false),
+        };
+        let anchored = p.contains('/');
+        let p = p.trim_start_matches('/');
+        let parts: Vec<&str> = rel.split('/').collect();
+        // Any folder on the way counts too: "tests/" excludes "tests/a/b.php".
+        for i in 0..parts.len() {
+            let last = i == parts.len() - 1;
+            let this_is_dir = !last || is_dir;
+            if dir_only && !this_is_dir {
+                continue;
+            }
+            let hit = if anchored { glob(p, &parts[..=i].join("/")) } else { glob(p, parts[i]) };
+            if hit {
+                return true;
+            }
+        }
+        false
+    })
+}
+
+/// `*` = anything but "/", `**` = anything, `?` = one character.
+pub fn glob(pattern: &str, text: &str) -> bool {
+    fn go(p: &[u8], t: &[u8]) -> bool {
+        match p.first() {
+            None => t.is_empty(),
+            Some(b'*') if p.get(1) == Some(&b'*') => {
+                let rest = if p.get(2) == Some(&b'/') { &p[3..] } else { &p[2..] };
+                (0..=t.len()).any(|i| go(rest, &t[i..])) || go(&p[2..], t)
+            }
+            Some(b'*') => (0..=t.len()).take_while(|&i| i == 0 || t[i - 1] != b'/').any(|i| go(&p[1..], &t[i..])),
+            Some(b'?') => !t.is_empty() && t[0] != b'/' && go(&p[1..], &t[1..]),
+            Some(c) => t.first() == Some(c) && go(&p[1..], &t[1..]),
+        }
+    }
+    go(pattern.as_bytes(), text.as_bytes())
+}
+
+// region Runtimes to bundle
+
+/// Where `runtime pack` and `runtime import` keep runtimes for bundling.
+pub fn store() -> PathBuf {
+    dirs::data_dir().unwrap_or_else(|| PathBuf::from("/tmp")).join("phpxe-desktop/runtimes")
+}
+
+/// The runtimes in the store: (name, folder, info).
+pub fn stored() -> Vec<(String, PathBuf, RuntimeInfo)> {
+    let mut out = Vec::new();
+    if let Ok(entries) = fs::read_dir(store()) {
+        for e in entries.flatten() {
+            let p = e.path();
+            if let Ok(info) = fs::read_to_string(p.join("runtime.json")).map_err(anyhow::Error::from).and_then(|t| Ok(serde_json::from_str::<RuntimeInfo>(&t)?)) {
+                out.push((e.file_name().to_string_lossy().to_string(), p, info));
+            }
+        }
+    }
+    out.sort_by(|a, b| crate::version::compare(&b.2.version, &a.2.version).then(a.2.kind.cmp(&b.2.kind)));
+    out
+}
+
+/// A runtime folder from a source: a folder with runtime.json, a .tar.gz of one, a php binary (packed on the spot),
+/// a name in the store, or (none given) the newest runtime in the store that fits. The second value keeps a
+/// temporary folder alive.
+pub fn runtime_folder(source: Option<&str>, m: &Manifest) -> Result<(PathBuf, Option<TempDir>)> {
+    let Some(src) = source else {
+        let all = stored();
+        for (_, dir, info) in &all {
+            let fits = crate::version::satisfies(&info.version, &m.php.version)
+                && m.php.extensions.iter().all(|e| info.extensions.contains(&e.to_lowercase()));
+            if fits {
+                return Ok((dir.clone(), None));
+            }
+        }
+        bail!(
+            "There's no PHP to bundle{}. Make one from this computer's PHP:\n  phpxe-desktop runtime pack /usr/bin/php\nor import a static one:\n  phpxe-desktop runtime import php-8.3-static-linux-x86_64.tar.gz\n(or build with --mode system)",
+            if all.is_empty() { String::new() } else { format!(" that fits ({} {})", if m.php.version.is_empty() { "any PHP" } else { &m.php.version }, m.php.extensions.join(" ")) }
+        );
+    };
+    let src = expand_home(src);
+    let path = Path::new(&src);
+    if path.is_dir() {
+        if !path.join("runtime.json").exists() {
+            bail!("{} isn't a runtime folder (no runtime.json)", path.display());
+        }
+        return Ok((path.to_path_buf(), None));
+    }
+    if src.ends_with(".tar.gz") || src.ends_with(".tgz") {
+        let tmp = TempDir::new("runtime")?;
+        untar(path, &tmp.0)?;
+        let dir = runtime_root(&tmp.0)?;
+        return Ok((dir, Some(tmp)));
+    }
+    if path.is_file() {
+        let tmp = TempDir::new("runtime")?;
+        crate::pack::pack(path, &tmp.0)?;
+        return Ok((tmp.0.clone(), Some(tmp)));
+    }
+    if let Some((_, dir, _)) = stored().into_iter().find(|(n, _, _)| *n == src) {
+        return Ok((dir, None));
+    }
+    bail!("there's no runtime \"{src}\" (a folder, a .tar.gz, a php binary or a name from `phpxe-desktop runtime list`)")
+}
+
+pub fn untar(file: &Path, to: &Path) -> Result<()> {
+    fs::create_dir_all(to)?;
+    let status = Command::new("tar").arg("-xzf").arg(file).arg("-C").arg(to).arg("--no-same-owner").status().context("can't run tar")?;
+    if !status.success() {
+        bail!("{} can't be unpacked", file.display());
+    }
+    Ok(())
+}
+
+/// The folder holding runtime.json: the root itself or its only folder.
+pub fn runtime_root(dir: &Path) -> Result<PathBuf> {
+    if dir.join("runtime.json").exists() {
+        return Ok(dir.to_path_buf());
+    }
+    let subs: Vec<PathBuf> = fs::read_dir(dir)?.flatten().map(|e| e.path()).filter(|p| p.join("runtime.json").exists()).collect();
+    match subs.as_slice() {
+        [one] => Ok(one.clone()),
+        _ => bail!("that isn't a phpxe-desktop runtime (no runtime.json)"),
+    }
+}
+
+pub fn expand_home(p: &str) -> String {
+    match p.strip_prefix("~/") {
+        Some(rest) => dirs::home_dir().map(|h| h.join(rest).to_string_lossy().to_string()).unwrap_or_else(|| p.to_string()),
+        None => p.to_string(),
+    }
+}
+
+/// A temporary folder, removed when dropped.
+pub struct TempDir(pub PathBuf);
+
+impl TempDir {
+    pub fn new(what: &str) -> Result<TempDir> {
+        let p = std::env::temp_dir().join(format!("phpxe-desktop-{what}-{}-{}", std::process::id(), crate::server::token()[..8].to_string()));
+        fs::create_dir_all(&p)?;
+        Ok(TempDir(p))
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+// endregion
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn excludes() {
+        let p = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(excluded("tests/a.php", false, &p(&["tests/"])));
+        assert!(excluded("vendor/x/tests", true, &p(&["tests/"])));
+        assert!(!excluded("tests", false, &p(&["tests/"])), "a file named tests isn't the folder");
+        assert!(excluded("README.md", false, &p(&["*.md"])));
+        assert!(excluded("docs/x/README.md", false, &p(&["*.md"])));
+        assert!(excluded("storage/a/b.db", false, &p(&["storage/**"])));
+        assert!(!excluded("src/storage/b.db", false, &p(&["storage/**"])));
+        assert!(excluded("docs/a.pdf", false, &p(&["docs/*.pdf"])));
+        assert!(!excluded("docs/x/a.pdf", false, &p(&["docs/*.pdf"])));
+        assert!(excluded("a/b/c.log", false, &p(&["**/*.log"])));
+        assert!(excluded("c.log", false, &p(&["**/*.log"])));
+        assert!(excluded("vendor/x", false, &p(&["/vendor/"])));
+        assert!(!excluded("src/vendor/x", false, &p(&["/vendor/"])));
+        assert!(excluded(".git", true, &p(ALWAYS_EXCLUDED.iter().map(|s| *s).collect::<Vec<_>>().as_slice())));
+    }
+}

@@ -1,0 +1,618 @@
+//! The windows: each one a native window filled by a webview showing the app's PHP, with `window.phpxe` (bridge.js)
+//! for the page and a control socket for PHP (Desktop.php). Both arrive here as commands, run on the UI thread.
+
+use crate::manifest::{Manifest, Places};
+use crate::server::Server;
+use anyhow::{Context, Result, anyhow, bail};
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+use tao::dpi::LogicalSize;
+use tao::event::{Event, StartCause, WindowEvent};
+use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy, EventLoopWindowTarget};
+use tao::platform::unix::{EventLoopBuilderExtUnix, WindowExtUnix};
+use tao::window::{Fullscreen, Icon, Window, WindowBuilder, WindowId};
+use wry::{NewWindowResponse, WebContext, WebView, WebViewBuilder, WebViewBuilderExtUnix};
+
+const BRIDGE: &str = include_str!("../assets/bridge.js");
+
+pub type Reply = mpsc::Sender<std::result::Result<Value, String>>;
+
+pub enum UserEvent {
+    /// A page called window.phpxe.
+    Ipc { window: WindowId, url: String, body: String },
+    /// PHP (or a second start of the app) asked for something.
+    Control { cmd: String, args: Value, reply: Reply },
+    /// A page asked for a new window (window.open, target=_blank) on the app's address.
+    NewWindow { url: String },
+    Title { window: WindowId, title: String },
+    Downloaded { path: Option<PathBuf>, ok: bool },
+    /// `phpxe-desktop run`: files changed.
+    Reload,
+}
+
+pub struct Config {
+    pub manifest: Manifest,
+    pub places: Places,
+    pub server: Server,
+    pub dev: bool,
+    /// The path the first window opens.
+    pub start: String,
+    pub control: PathBuf,
+    pub control_listener: UnixListener,
+    /// Called with the event loop's proxy before it starts (watchers).
+    pub on_start: Option<Box<dyn FnOnce(EventLoopProxy<UserEvent>)>>,
+}
+
+struct Win {
+    window: Window,
+    webview: WebView,
+    label: String,
+}
+
+struct App {
+    m: Manifest,
+    places: Places,
+    server: Server,
+    dev: bool,
+    origin: String,
+    proxy: EventLoopProxy<UserEvent>,
+    context: WebContext,
+    windows: HashMap<WindowId, Win>,
+    opened: u32,
+    icon: Option<(Vec<u8>, u32, u32)>,
+    /// Kept for the app's life: on X11 what's copied is served by its owner, so it must not be dropped.
+    clipboard: Option<arboard::Clipboard>,
+}
+
+pub fn run(config: Config) -> ! {
+    let mut builder = EventLoopBuilder::<UserEvent>::with_user_event();
+    // Docks and window lists match windows to the installed menu entry by this.
+    builder.with_app_id(config.manifest.id.clone());
+    let event_loop = builder.build();
+    let proxy = event_loop.create_proxy();
+    control_thread(config.control_listener, config.server.token.clone(), proxy.clone());
+    if let Some(f) = config.on_start {
+        f(proxy.clone());
+    }
+    let icon = config.manifest.window.icon.as_ref().and_then(|i| load_png(&config.places.app.join(i)));
+    let mut app = App {
+        origin: config.server.origin(),
+        context: WebContext::new(Some(config.places.cache.join("webview"))),
+        m: config.manifest,
+        places: config.places,
+        server: config.server,
+        dev: config.dev,
+        proxy,
+        windows: HashMap::new(),
+        opened: 0,
+        icon,
+        clipboard: None,
+    };
+    let control = config.control;
+    let first = app.server.first_url(&config.start);
+    let mut started = false;
+    let mut last_check = Instant::now();
+    event_loop.run(move |event, target, flow| {
+        *flow = ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(500));
+        match event {
+            Event::NewEvents(StartCause::Init) if !started => {
+                started = true;
+                if let Err(e) = app.open(target, &first, Some("main".into()), &json!({})) {
+                    fatal(&app.m.name, &format!("The window can't open: {e:#}"));
+                    *flow = ControlFlow::Exit;
+                }
+            }
+            Event::WindowEvent { window_id, event: WindowEvent::CloseRequested, .. } => {
+                app.windows.remove(&window_id);
+            }
+            Event::WindowEvent { window_id, event: WindowEvent::Destroyed, .. } => {
+                app.windows.remove(&window_id);
+            }
+            Event::UserEvent(e) => app.handle(e, target, flow),
+            _ => {}
+        }
+        if last_check.elapsed() > Duration::from_millis(500) {
+            last_check = Instant::now();
+            if let Some(why) = app.server.stopped() {
+                fatal(&app.m.name, &format!("The app stopped working.\n\n{why}"));
+                app.windows.clear();
+            }
+        }
+        if started && app.windows.is_empty() {
+            *flow = ControlFlow::Exit;
+        }
+        if let ControlFlow::Exit = *flow {
+            app.windows.clear();
+            app.server.stop();
+            let _ = std::fs::remove_file(&control);
+        }
+    })
+}
+
+fn fatal(title: &str, message: &str) {
+    eprintln!("{message}");
+    let _ = rfd::MessageDialog::new().set_title(title).set_description(message).set_level(rfd::MessageLevel::Error).show();
+}
+
+impl App {
+    fn handle(&mut self, e: UserEvent, target: &EventLoopWindowTarget<UserEvent>, flow: &mut ControlFlow) {
+        match e {
+            UserEvent::Ipc { window, url, body } => {
+                // Only the app's own pages may call (a page from elsewhere never gets the bridge, but be sure).
+                if !same_origin(&url, &self.origin) {
+                    return;
+                }
+                let Ok(msg) = serde_json::from_str::<Value>(&body) else { return };
+                let id = msg["id"].as_u64().unwrap_or(0);
+                let cmd = msg["cmd"].as_str().unwrap_or("").to_string();
+                let args = msg.get("args").cloned().unwrap_or(json!({}));
+                let result = self.command(&cmd, &args, Some(window), false, target, flow);
+                if let Some(w) = self.windows.get(&window) {
+                    let (ok, value) = match result {
+                        Ok(v) => (true, v),
+                        Err(e) => (false, Value::String(format!("{e:#}"))),
+                    };
+                    let _ = w.webview.evaluate_script(&format!("window.__phpxe_reply && window.__phpxe_reply({id}, {ok}, {value})"));
+                }
+            }
+            UserEvent::Control { cmd, args, reply } => {
+                let result = self.command(&cmd, &args, None, true, target, flow).map_err(|e| format!("{e:#}"));
+                let _ = reply.send(result);
+            }
+            UserEvent::NewWindow { url } => {
+                if let Err(e) = self.open(target, &url, None, &json!({})) {
+                    eprintln!("can't open a window: {e:#}");
+                }
+            }
+            UserEvent::Title { window, title } => {
+                if self.m.window.title.is_none() {
+                    if let Some(w) = self.windows.get(&window) {
+                        w.window.set_title(if title.trim().is_empty() { &self.m.name } else { &title });
+                    }
+                }
+            }
+            UserEvent::Downloaded { path, ok } => {
+                if ok {
+                    if let Some(p) = path {
+                        let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                        let _ = notify_rust::Notification::new()
+                            .summary(&format!("Downloaded {name}"))
+                            .body(&format!("Saved in {}", p.parent().map(|d| d.display().to_string()).unwrap_or_default()))
+                            .appname(&self.m.name)
+                            .show();
+                    }
+                }
+            }
+            UserEvent::Reload => {
+                for w in self.windows.values() {
+                    let _ = w.webview.evaluate_script("location.reload()");
+                }
+            }
+        }
+    }
+
+    /// Opens a window on `url` (a path of the app, or a full address of it). Returns its label.
+    fn open(&mut self, target: &EventLoopWindowTarget<UserEvent>, url: &str, label: Option<String>, opts: &Value) -> Result<String> {
+        let url = if url.starts_with('/') {
+            format!("{}{}", self.origin, url)
+        } else if same_origin(url, &self.origin) {
+            url.to_string()
+        } else {
+            bail!("a window shows the app's own pages: \"{url}\" isn't one (use shell.open for other addresses)");
+        };
+        self.opened += 1;
+        let label = label.unwrap_or_else(|| format!("window-{}", self.opened));
+        if self.windows.values().any(|w| w.label == label) {
+            bail!("there's already a window \"{label}\"");
+        }
+        let cfg = &self.m.window;
+        let num = |k: &str, d: f64| opts.get(k).and_then(Value::as_f64).unwrap_or(d);
+        let first = label == "main";
+        let title = opts.get("title").and_then(Value::as_str).map(String::from).unwrap_or_else(|| self.m.title());
+        let mut wb = WindowBuilder::new()
+            .with_title(&title)
+            .with_inner_size(LogicalSize::new(num("width", cfg.width), num("height", cfg.height)))
+            .with_resizable(opts.get("resizable").and_then(Value::as_bool).unwrap_or(cfg.resizable))
+            .with_decorations(cfg.decorations)
+            .with_maximized(first && cfg.maximized);
+        if let (Some(w), Some(h)) = (cfg.min_width, cfg.min_height) {
+            wb = wb.with_min_inner_size(LogicalSize::new(w, h));
+        }
+        if first && cfg.fullscreen {
+            wb = wb.with_fullscreen(Some(Fullscreen::Borderless(None)));
+        }
+        if let Some((rgba, w, h)) = &self.icon {
+            wb = wb.with_window_icon(Icon::from_rgba(rgba.clone(), *w, *h).ok());
+        }
+        let window = wb.build(target).context("the window")?;
+        let id = window.id();
+
+        let bridge = BRIDGE
+            .replace("__ORIGIN__", &json!(self.origin).to_string())
+            .replace("__LABEL__", &json!(label).to_string())
+            .replace("__DEV__", if self.dev { "true" } else { "false" })
+            .replace("__CONTEXT_MENU__", if cfg.context_menu { "true" } else { "false" });
+        let background = cfg.background.as_deref().and_then(parse_colour).unwrap_or((255, 255, 255, 255));
+        let (p1, p2, p3, p4) = (self.proxy.clone(), self.proxy.clone(), self.proxy.clone(), self.proxy.clone());
+        let origin = self.origin.clone();
+        let builder = WebViewBuilder::new_with_web_context(&mut self.context)
+            .with_url(&url)
+            .with_initialization_script(bridge)
+            .with_devtools(self.dev)
+            .with_clipboard(true)
+            .with_background_color(background)
+            .with_ipc_handler(move |req| {
+                let _ = p1.send_event(UserEvent::Ipc { window: id, url: req.uri().to_string(), body: req.body().clone() });
+            })
+            .with_new_window_req_handler(move |url, _features| {
+                if same_origin(&url, &origin) {
+                    let _ = p2.send_event(UserEvent::NewWindow { url });
+                } else {
+                    open_outside(&url);
+                }
+                NewWindowResponse::Deny
+            })
+            .with_download_completed_handler(move |_url, path, ok| {
+                let _ = p3.send_event(UserEvent::Downloaded { path, ok });
+            })
+            .with_document_title_changed_handler(move |title| {
+                let _ = p4.send_event(UserEvent::Title { window: id, title });
+            });
+        let vbox = window.default_vbox().ok_or_else(|| anyhow!("the window has no room for a page"))?;
+        let webview = builder.build_gtk(vbox).context("the page")?;
+        self.windows.insert(id, Win { window, webview, label: label.clone() });
+        Ok(label)
+    }
+
+    /// The window a command is about: `args.label`, else the one that asked, else the main one (else any).
+    fn target(&self, args: &Value, from: Option<WindowId>) -> Result<&Win> {
+        if let Some(l) = args.get("label").and_then(Value::as_str) {
+            return self.windows.values().find(|w| w.label == l).ok_or_else(|| anyhow!("there's no window \"{l}\""));
+        }
+        if let Some(w) = from.and_then(|id| self.windows.get(&id)) {
+            return Ok(w);
+        }
+        self.windows
+            .values()
+            .find(|w| w.label == "main")
+            .or_else(|| self.windows.values().next())
+            .ok_or_else(|| anyhow!("there's no window"))
+    }
+
+    fn command(
+        &mut self,
+        cmd: &str,
+        args: &Value,
+        from: Option<WindowId>,
+        trusted: bool,
+        target: &EventLoopWindowTarget<UserEvent>,
+        flow: &mut ControlFlow,
+    ) -> Result<Value> {
+        let s = |k: &str| args.get(k).and_then(Value::as_str).map(String::from);
+        let on = args.get("on").and_then(Value::as_bool).unwrap_or(true);
+        Ok(match cmd {
+            "app.info" => json!({
+                "id": self.m.id, "name": self.m.name, "version": self.m.version, "dev": self.dev,
+                "data": self.places.data, "cache": self.places.cache, "app": self.places.app,
+                "home": self.places.home, "downloads": self.places.downloads, "origin": self.origin,
+                "launcher": env!("CARGO_PKG_VERSION"),
+            }),
+            "app.quit" => {
+                *flow = ControlFlow::Exit;
+                Value::Null
+            }
+            // A second start of the app: show it, and open what it was given.
+            "app.activate" => {
+                let files: Vec<String> = args.get("args").and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default();
+                let mut opened = false;
+                if let Some(pattern) = self.m.install.open_url.clone() {
+                    for f in files.iter().filter(|f| !f.starts_with('-')) {
+                        let url = open_url(&pattern, f);
+                        self.open(target, &url, None, &json!({}))?;
+                        opened = true;
+                    }
+                }
+                if !opened {
+                    if let Ok(w) = self.target(&json!({}), None) {
+                        w.window.set_minimized(false);
+                        w.window.set_focus();
+                    } else {
+                        let start = self.m.start.clone();
+                        self.open(target, &start, Some("main".into()), &json!({}))?;
+                    }
+                }
+                Value::Null
+            }
+            "window.open" => {
+                let url = s("url").ok_or_else(|| anyhow!("which page? (url)"))?;
+                let label = s("label");
+                json!(self.open(target, &url, label, args)?)
+            }
+            "window.close" => {
+                let id = self.target(args, from)?.window.id();
+                self.windows.remove(&id);
+                Value::Null
+            }
+            "window.list" => json!(
+                self.windows.values().map(|w| json!({"label": w.label, "title": w.window.title(), "url": w.webview.url().unwrap_or_default()})).collect::<Vec<_>>()
+            ),
+            "window.setTitle" => {
+                self.target(args, from)?.window.set_title(&s("title").unwrap_or_default());
+                Value::Null
+            }
+            "window.setSize" => {
+                let w = args.get("width").and_then(Value::as_f64).ok_or_else(|| anyhow!("width?"))?;
+                let h = args.get("height").and_then(Value::as_f64).ok_or_else(|| anyhow!("height?"))?;
+                self.target(args, from)?.window.set_inner_size(LogicalSize::new(w, h));
+                Value::Null
+            }
+            "window.minimize" => {
+                self.target(args, from)?.window.set_minimized(on);
+                Value::Null
+            }
+            "window.maximize" => {
+                self.target(args, from)?.window.set_maximized(on);
+                Value::Null
+            }
+            "window.fullscreen" => {
+                self.target(args, from)?.window.set_fullscreen(on.then_some(Fullscreen::Borderless(None)));
+                Value::Null
+            }
+            "window.alwaysOnTop" => {
+                self.target(args, from)?.window.set_always_on_top(on);
+                Value::Null
+            }
+            "window.focus" => {
+                let w = self.target(args, from)?;
+                w.window.set_minimized(false);
+                w.window.set_focus();
+                Value::Null
+            }
+            "window.reload" => {
+                self.target(args, from)?.webview.reload()?;
+                Value::Null
+            }
+            "window.devtools" => {
+                if !self.dev {
+                    bail!("the inspector is only there while developing (phpxe-desktop run)");
+                }
+                self.target(args, from)?.webview.open_devtools();
+                Value::Null
+            }
+            "events.emit" => {
+                let name = s("name").ok_or_else(|| anyhow!("which event? (name)"))?;
+                let data = args.get("data").cloned().unwrap_or(Value::Null);
+                let js = format!("window.__phpxe_event && window.__phpxe_event({}, {})", json!(name), data);
+                if args.get("label").is_some() {
+                    self.target(args, from)?.webview.evaluate_script(&js)?;
+                } else {
+                    for w in self.windows.values() {
+                        let _ = w.webview.evaluate_script(&js);
+                    }
+                }
+                Value::Null
+            }
+            "dialog.open" => {
+                let d = self.file_dialog(args, from);
+                let multiple = args.get("multiple").and_then(Value::as_bool).unwrap_or(false);
+                let paths: Option<Vec<PathBuf>> = if args.get("directory").and_then(Value::as_bool).unwrap_or(false) {
+                    if multiple { d.pick_folders() } else { d.pick_folder().map(|p| vec![p]) }
+                } else if multiple {
+                    d.pick_files()
+                } else {
+                    d.pick_file().map(|p| vec![p])
+                };
+                json!(paths.unwrap_or_default())
+            }
+            "dialog.save" => {
+                let mut d = self.file_dialog(args, from);
+                if let Some(name) = s("name") {
+                    d = d.set_file_name(name);
+                }
+                json!(d.save_file())
+            }
+            "dialog.message" => {
+                let level = match s("kind").as_deref() {
+                    Some("warning") => rfd::MessageLevel::Warning,
+                    Some("error") => rfd::MessageLevel::Error,
+                    _ => rfd::MessageLevel::Info,
+                };
+                let buttons = match s("buttons").as_deref() {
+                    Some("okcancel") => rfd::MessageButtons::OkCancel,
+                    Some("yesno") => rfd::MessageButtons::YesNo,
+                    _ => rfd::MessageButtons::Ok,
+                };
+                let mut d = rfd::MessageDialog::new()
+                    .set_title(s("title").unwrap_or_else(|| self.m.name.clone()))
+                    .set_description(s("message").unwrap_or_default())
+                    .set_level(level)
+                    .set_buttons(buttons);
+                if let Ok(w) = self.target(args, from) {
+                    d = d.set_parent(&w.window);
+                }
+                json!(matches!(d.show(), rfd::MessageDialogResult::Ok | rfd::MessageDialogResult::Yes))
+            }
+            "notify" => {
+                let mut n = notify_rust::Notification::new();
+                n.summary(&s("title").unwrap_or_else(|| self.m.name.clone())).body(&s("body").unwrap_or_default()).appname(&self.m.name);
+                if let Some(icon) = &self.m.window.icon {
+                    n.icon(&self.places.app.join(icon).to_string_lossy());
+                }
+                n.show().map_err(|e| anyhow!("the notification couldn't be shown: {e}"))?;
+                Value::Null
+            }
+            "clipboard.read" => json!(self.clipboard()?.get_text().unwrap_or_default()),
+            "clipboard.write" => {
+                self.clipboard()?.set_text(s("text").unwrap_or_default())?;
+                Value::Null
+            }
+            "shell.open" => {
+                let t = s("target").ok_or_else(|| anyhow!("open what? (target)"))?;
+                let web = ["http://", "https://", "mailto:"].iter().any(|p| t.to_lowercase().starts_with(p));
+                if web {
+                    open::that_detached(&t)?;
+                } else if trusted {
+                    // Files and folders only from PHP (it can reach them anyway); a page can only open web addresses.
+                    if !Path::new(&t).exists() {
+                        bail!("{t} doesn't exist");
+                    }
+                    open::that_detached(&t)?;
+                } else {
+                    bail!("a page can open web addresses (http, https, mailto); files are opened from PHP");
+                }
+                Value::Null
+            }
+            _ => bail!("there's no command \"{cmd}\""),
+        })
+    }
+
+    fn clipboard(&mut self) -> Result<&mut arboard::Clipboard> {
+        if self.clipboard.is_none() {
+            self.clipboard = Some(arboard::Clipboard::new().map_err(|e| anyhow!("the clipboard isn't available: {e}"))?);
+        }
+        Ok(self.clipboard.as_mut().unwrap())
+    }
+
+    fn file_dialog(&self, args: &Value, from: Option<WindowId>) -> rfd::FileDialog {
+        let mut d = rfd::FileDialog::new();
+        if let Some(t) = args.get("title").and_then(Value::as_str) {
+            d = d.set_title(t);
+        }
+        if let Some(p) = args.get("path").and_then(Value::as_str) {
+            d = d.set_directory(p);
+        }
+        for f in args.get("filters").and_then(Value::as_array).into_iter().flatten() {
+            let name = f.get("name").and_then(Value::as_str).unwrap_or("Files");
+            let ext: Vec<&str> = f.get("extensions").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+            if !ext.is_empty() {
+                d = d.add_filter(name, &ext);
+            }
+        }
+        if let Ok(w) = self.target(args, from) {
+            d = d.set_parent(&w.window);
+        }
+        d
+    }
+}
+
+/// "http://127.0.0.1:4000/x" is on "http://127.0.0.1:4000".
+fn same_origin(url: &str, origin: &str) -> bool {
+    url == origin || url.starts_with(&format!("{origin}/")) || url.starts_with(&format!("{origin}?")) || url.starts_with(&format!("{origin}#"))
+}
+
+fn open_outside(url: &str) {
+    let l = url.to_lowercase();
+    if l.starts_with("http://") || l.starts_with("https://") || l.starts_with("mailto:") {
+        let _ = open::that_detached(url);
+    }
+}
+
+/// The manifest's install.openUrl with a file: "/open?path={path}".
+pub fn open_url(pattern: &str, file: &str) -> String {
+    let abs = std::fs::canonicalize(file).map(|p| p.to_string_lossy().to_string()).unwrap_or_else(|_| file.to_string());
+    pattern.replace("{path}", &percent_encoding::utf8_percent_encode(&abs, percent_encoding::NON_ALPHANUMERIC).to_string())
+}
+
+fn parse_colour(c: &str) -> Option<(u8, u8, u8, u8)> {
+    let h = c.strip_prefix('#')?;
+    if h.len() != 6 {
+        return None;
+    }
+    let n = u32::from_str_radix(h, 16).ok()?;
+    Some(((n >> 16) as u8, (n >> 8) as u8, n as u8, 255))
+}
+
+fn load_png(path: &Path) -> Option<(Vec<u8>, u32, u32)> {
+    let bytes = std::fs::read(path).ok()?;
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let mut reader = decoder.read_info().ok()?;
+    let mut buf = vec![0; reader.output_buffer_size()?];
+    let info = reader.next_frame(&mut buf).ok()?;
+    let data = &buf[..info.buffer_size()];
+    let rgba = match info.color_type {
+        png::ColorType::Rgba => data.to_vec(),
+        png::ColorType::Rgb => data.chunks(3).flat_map(|p| [p[0], p[1], p[2], 255]).collect(),
+        png::ColorType::GrayscaleAlpha => data.chunks(2).flat_map(|p| [p[0], p[0], p[0], p[1]]).collect(),
+        png::ColorType::Grayscale => data.iter().flat_map(|&g| [g, g, g, 255]).collect(),
+        _ => return None,
+    };
+    Some((rgba, info.width, info.height))
+}
+
+// region Control socket
+
+/// The socket PHP (and a second start of the app) talks through: only this user can open it (0600), and every
+/// command but "app.activate" needs the run's token.
+pub fn control_listener(path: &Path) -> Result<UnixListener> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let _ = std::fs::remove_file(path);
+    let l = UnixListener::bind(path).with_context(|| format!("can't open {}", path.display()))?;
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    Ok(l)
+}
+
+fn control_thread(listener: UnixListener, token: String, proxy: EventLoopProxy<UserEvent>) {
+    std::thread::spawn(move || {
+        for conn in listener.incoming().flatten() {
+            let (token, proxy) = (token.clone(), proxy.clone());
+            std::thread::spawn(move || {
+                let _ = serve(conn, &token, &proxy);
+            });
+        }
+    });
+}
+
+fn serve(conn: UnixStream, token: &str, proxy: &EventLoopProxy<UserEvent>) -> Result<()> {
+    let mut reader = BufReader::new(conn.try_clone()?);
+    let mut writer = conn;
+    let mut line = String::new();
+    while reader.read_line(&mut line)? > 0 {
+        let answer = match serde_json::from_str::<Value>(&line) {
+            Err(_) => json!({"ok": false, "error": "that isn't JSON"}),
+            Ok(msg) => {
+                let cmd = msg["cmd"].as_str().unwrap_or("").to_string();
+                if cmd != "app.activate" && msg["token"].as_str() != Some(token) {
+                    json!({"ok": false, "error": "wrong token"})
+                } else {
+                    let (tx, rx) = mpsc::channel();
+                    let args = msg.get("args").cloned().unwrap_or(json!({}));
+                    if proxy.send_event(UserEvent::Control { cmd, args, reply: tx }).is_err() {
+                        json!({"ok": false, "error": "the app is closing"})
+                    } else {
+                        match rx.recv() {
+                            Ok(Ok(v)) => json!({"ok": true, "result": v}),
+                            Ok(Err(e)) => json!({"ok": false, "error": e}),
+                            Err(_) => json!({"ok": false, "error": "the app is closing"}),
+                        }
+                    }
+                }
+            }
+        };
+        writer.write_all(format!("{answer}\n").as_bytes())?;
+        line.clear();
+    }
+    Ok(())
+}
+
+/// A second start: hands its arguments to the running app. True when one was running.
+pub fn activate_running(path: &Path, args: &[String]) -> bool {
+    let Ok(mut conn) = UnixStream::connect(path) else { return false };
+    let _ = conn.set_read_timeout(Some(Duration::from_secs(10)));
+    let files: Vec<String> = args.iter().map(|a| if a.starts_with('-') { a.clone() } else { std::fs::canonicalize(a).map(|p| p.to_string_lossy().to_string()).unwrap_or_else(|_| a.clone()) }).collect();
+    if conn.write_all(format!("{}\n", json!({"cmd": "app.activate", "args": {"args": files}})).as_bytes()).is_err() {
+        return false;
+    }
+    let mut line = String::new();
+    BufReader::new(conn).read_line(&mut line).is_ok() && !line.is_empty()
+}
+
+// endregion

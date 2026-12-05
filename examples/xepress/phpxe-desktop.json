@@ -1,0 +1,41 @@
+{
+    "id": "dev.xepress.desktop",
+    "name": "xepress",
+    "version": "0.3.0",
+    "description": "The xepress CMS as a desktop app: write and manage a site on your own computer.",
+    "docroot": "public",
+    "entry": "public/index.php",
+    "php": {
+        "version": ">=8.2",
+        "extensions": ["pdo_sqlite", "mbstring", "json", "zip", "gd"],
+        "ini": { "memory_limit": "512M", "upload_max_filesize": "64M", "post_max_size": "64M" },
+        "workers": 4
+    },
+    "window": {
+        "width": 1280,
+        "height": 860,
+        "minWidth": 720,
+        "minHeight": 500
+    },
+    "env": {
+        "XEPRESS_STORAGE": "{data}/storage",
+        "XEPRESS_UPLOADS": "{data}/uploads",
+        "XEPRESS_BUILD": "{data}/build",
+        "XEPRESS_SOURCE": "{hash}",
+        "XEPRESS_REWRITE": "1",
+        "XEPRESS_UPDATES": "0"
+    },
+    "mounts": { "/uploads": "{data}/uploads" },
+    "folders": ["{data}/storage", "{data}/build"],
+    "build": {
+        "mode": "bundled",
+        "exclude": ["tests/", "docs/", "marketplace/", "storage/", "public/uploads/", "build/", "sub/", "deploy.json", "*.md", "phpunit.xml*", ".github/"]
+    },
+    "dev": {
+        "watch": ["src", "views", "themes", "plugins", "public/assets"],
+        "run": []
+    },
+    "install": {
+        "categories": ["Office", "Development"]
+    }
+}
