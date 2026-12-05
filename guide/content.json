@@ -1,0 +1,403 @@
+{
+    "format": "xepress-content",
+    "version": 1,
+    "title": "The phpxe-desktop guide",
+    "summary": "A complete guide to phpxe-desktop (desktop apps built with phpxe, one file each), in seven parts with a tutorial (category “phpxe-desktop”), a Get it page and a menu, on the Reference theme.",
+    "site": {
+        "title": "phpxe-desktop",
+        "tagline": "Desktop apps built with phpxe, one file each",
+        "per_page": 8
+    },
+    "theme": {
+        "active": "reference",
+        "settings": {
+            "section": "Guide",
+            "hero_title": "phpxe-desktop",
+            "hero_text": "Write a desktop app the way you write a website: phpxe pages and PHP in a native window, handed out as one file that runs on its own.",
+            "start": "/article/what-is-phpxe-desktop",
+            "start_label": "Start reading"
+        },
+        "layout": {
+            "menu": [
+                {
+                    "type": "menu",
+                    "style": "inline"
+                }
+            ],
+            "contents": [
+                {
+                    "type": "contents",
+                    "title": "",
+                    "categories": [
+                        "desktop"
+                    ],
+                    "open": false
+                }
+            ],
+            "home": [
+                {
+                    "type": "contents",
+                    "title": "The guide",
+                    "categories": [
+                        "desktop"
+                    ],
+                    "open": true
+                }
+            ],
+            "footer": [
+                {
+                    "type": "text",
+                    "title": "",
+                    "body": "<p>phpxe-desktop · desktop apps built with phpxe · MIT licensed</p>"
+                }
+            ]
+        }
+    },
+    "folders": [
+        "phpxe-desktop"
+    ],
+    "media": [
+        {
+            "key": "todo-screenshot",
+            "file": "media/todo.png",
+            "alt": "The to-do app: a list of tasks with tick boxes, one done and struck through, an Add box, Clear done and Export buttons.",
+            "folder": "phpxe-desktop"
+        }
+    ],
+    "categories": [
+        {
+            "slug": "desktop",
+            "name": "The phpxe-desktop guide",
+            "description": "The complete guide to phpxe-desktop: desktop apps built with phpxe, each one a single file. Setting up, a tutorial, writing the app, reaching the desktop, shipping it, xepress on the desktop, and how it works inside. Read it in order, or jump to a chapter.",
+            "sort": "oldest",
+            "position": 0
+        },
+        {
+            "slug": "desktop-start",
+            "name": "Getting started",
+            "description": "What phpxe-desktop is, setting up your computer, your first app, and what's in an app's folder.",
+            "sort": "oldest",
+            "position": 1,
+            "parent": "desktop"
+        },
+        {
+            "slug": "desktop-tutorial",
+            "name": "Tutorial: a to-do app",
+            "description": "Build a real app from nothing in five steps: a database, pages and components, desktop features, and a file to hand out.",
+            "sort": "oldest",
+            "position": 2,
+            "parent": "desktop"
+        },
+        {
+            "slug": "desktop-writing",
+            "name": "Writing the app",
+            "description": "phpxe templates for apps, the front controller, keeping data, and running the same app in a browser.",
+            "sort": "oldest",
+            "position": 3,
+            "parent": "desktop"
+        },
+        {
+            "slug": "desktop-os",
+            "name": "Reaching the desktop",
+            "description": "The PHP and JavaScript APIs: windows, events, dialogs, notifications, the clipboard, and files your app opens.",
+            "sort": "oldest",
+            "position": 4,
+            "parent": "desktop"
+        },
+        {
+            "slug": "desktop-shipping",
+            "name": "Building and shipping",
+            "description": "Building the single file, PHP runtimes, installing and uninstalling, and new versions.",
+            "sort": "oldest",
+            "position": 5,
+            "parent": "desktop"
+        },
+        {
+            "slug": "desktop-xepress",
+            "name": "xepress on the desktop",
+            "description": "Running a whole xepress site as a desktop app.",
+            "sort": "oldest",
+            "position": 6,
+            "parent": "desktop"
+        },
+        {
+            "slug": "desktop-inside",
+            "name": "Inside and reference",
+            "description": "How it works inside, every manifest key and command, troubleshooting, and what's next.",
+            "sort": "oldest",
+            "position": 7,
+            "parent": "desktop"
+        }
+    ],
+    "pages": [
+        {
+            "slug": "get-phpxe-desktop",
+            "title": "Get phpxe-desktop",
+            "file": "pages/get-phpxe-desktop.md",
+            "description": "What you need, and the commands that set it up."
+        }
+    ],
+    "articles": [
+        {
+            "slug": "what-is-phpxe-desktop",
+            "title": "What is phpxe-desktop?",
+            "category": "desktop-start",
+            "file": "articles/01-what-is-phpxe-desktop.md",
+            "excerpt": "Desktop apps written like websites: phpxe pages and PHP, in a native window, handed out as one file that runs on its own.",
+            "published_at": "2026-12-04 08:00"
+        },
+        {
+            "slug": "desktop-setting-up",
+            "title": "Setting up your computer",
+            "category": "desktop-start",
+            "file": "articles/02-desktop-setting-up.md",
+            "excerpt": "The libraries, PHP, Composer and the phpxe-desktop tool itself: from a release or built from source, then checked with doctor.",
+            "published_at": "2026-12-04 08:10"
+        },
+        {
+            "slug": "desktop-first-app",
+            "title": "Your first app in ten minutes",
+            "category": "desktop-start",
+            "file": "articles/03-desktop-first-app.md",
+            "excerpt": "new, run, change a page and watch it reload, then build it into one file and install it in your applications menu.",
+            "published_at": "2026-12-04 08:20"
+        },
+        {
+            "slug": "desktop-app-folder",
+            "title": "What's in an app's folder",
+            "category": "desktop-start",
+            "file": "articles/04-desktop-app-folder.md",
+            "excerpt": "The manifest, pages, components, the front controller, public files, your classes: what each part is for and what ends up in the built file.",
+            "published_at": "2026-12-04 08:30"
+        },
+        {
+            "slug": "desktop-tutorial-start",
+            "title": "Tutorial 1: starting the to-do app",
+            "category": "desktop-tutorial",
+            "file": "articles/05-desktop-tutorial-start.md",
+            "excerpt": "Plan the app, create it from the template, and tell the manifest what it needs.",
+            "published_at": "2026-12-04 08:40"
+        },
+        {
+            "slug": "desktop-tutorial-database",
+            "title": "Tutorial 2: a database in the data folder",
+            "category": "desktop-tutorial",
+            "file": "articles/06-desktop-tutorial-database.md",
+            "excerpt": "A small Tasks class over SQLite, kept where the app's data belongs, with values typed for the templates.",
+            "published_at": "2026-12-04 08:50"
+        },
+        {
+            "slug": "desktop-tutorial-pages",
+            "title": "Tutorial 3: pages, components and forms",
+            "category": "desktop-tutorial",
+            "file": "articles/07-desktop-tutorial-pages.md",
+            "excerpt": "A task-item component, a page with a loop and an empty state, and a front controller that answers forms with post-redirect-get.",
+            "published_at": "2026-12-04 09:00"
+        },
+        {
+            "slug": "desktop-tutorial-desktop",
+            "title": "Tutorial 4: making it a desktop app",
+            "category": "desktop-tutorial",
+            "file": "articles/08-desktop-tutorial-desktop.md",
+            "excerpt": "A native confirm dialog, Export to a file you choose, a notification, and the open count in the window title.",
+            "published_at": "2026-12-04 09:10"
+        },
+        {
+            "slug": "desktop-tutorial-ship",
+            "title": "Tutorial 5: shipping the to-do app",
+            "category": "desktop-tutorial",
+            "file": "articles/09-desktop-tutorial-ship.md",
+            "excerpt": "An icon, a bundled PHP, one file, and installing it like any other app.",
+            "published_at": "2026-12-04 09:20"
+        },
+        {
+            "slug": "desktop-phpxe-templates",
+            "title": "phpxe templates for app developers",
+            "category": "desktop-writing",
+            "file": "articles/10-desktop-phpxe-templates.md",
+            "excerpt": "Everything about phpxe you need for an app's screens: values, conditions, loops, components, slots, and building pages.",
+            "published_at": "2026-12-04 09:30"
+        },
+        {
+            "slug": "desktop-front-controller",
+            "title": "The front controller",
+            "category": "desktop-writing",
+            "file": "articles/11-desktop-front-controller.md",
+            "excerpt": "One PHP file answers every request: routing, forms, sessions, JSON for your JavaScript, errors, and keeping it organised as it grows.",
+            "published_at": "2026-12-04 09:40"
+        },
+        {
+            "slug": "desktop-keeping-data",
+            "title": "Keeping data",
+            "category": "desktop-writing",
+            "file": "articles/12-desktop-keeping-data.md",
+            "excerpt": "The data and cache folders, SQLite, settings files, files the user gives you, env placeholders, mounts and folders.",
+            "published_at": "2026-12-04 09:50"
+        },
+        {
+            "slug": "desktop-browser-too",
+            "title": "The same app in a browser",
+            "category": "desktop-writing",
+            "file": "articles/13-desktop-browser-too.md",
+            "excerpt": "Why it's worth keeping, how IsDesktop() and window.phpxe make it easy, and testing pages with php -S and your usual tools.",
+            "published_at": "2026-12-04 10:00"
+        },
+        {
+            "slug": "desktop-php-api",
+            "title": "The desktop from PHP",
+            "category": "desktop-os",
+            "file": "articles/14-desktop-php-api.md",
+            "excerpt": "Phpxe\\Desktop\\Desktop, method by method: places, windows, events, dialogs, notifications, the clipboard, opening things outside.",
+            "published_at": "2026-12-04 10:10"
+        },
+        {
+            "slug": "desktop-js-api",
+            "title": "The desktop from JavaScript",
+            "category": "desktop-os",
+            "file": "articles/15-desktop-js-api.md",
+            "excerpt": "window.phpxe, call by call: app, window, dialog, notify, clipboard, shell, emit and on. Promises, errors and what pages may not do.",
+            "published_at": "2026-12-04 10:20"
+        },
+        {
+            "slug": "desktop-windows-events",
+            "title": "Windows and events",
+            "category": "desktop-os",
+            "file": "articles/16-desktop-windows-events.md",
+            "excerpt": "The main window and the others, labels, sizes and titles, links and target=_blank, downloads, and events between PHP and every window.",
+            "published_at": "2026-12-04 10:30"
+        },
+        {
+            "slug": "desktop-dialogs",
+            "title": "Dialogs, notifications and the clipboard",
+            "category": "desktop-os",
+            "file": "articles/17-desktop-dialogs.md",
+            "excerpt": "Open, save, folder and message dialogs from PHP or JavaScript, filters and starting folders, notifications, and copying and pasting.",
+            "published_at": "2026-12-04 10:40"
+        },
+        {
+            "slug": "desktop-file-types",
+            "title": "Files your app opens",
+            "category": "desktop-os",
+            "file": "articles/18-desktop-file-types.md",
+            "excerpt": "Your own file types and the ones you can open, openUrl, a second start going to the running app, and the arguments you were started with.",
+            "published_at": "2026-12-04 10:50"
+        },
+        {
+            "slug": "desktop-building",
+            "title": "Building the single file",
+            "category": "desktop-shipping",
+            "file": "articles/19-desktop-building.md",
+            "excerpt": "What build does step by step, before commands, excludes, the two modes, the file's name, and looking inside with inspect.",
+            "published_at": "2026-12-04 11:00"
+        },
+        {
+            "slug": "desktop-runtimes",
+            "title": "PHP runtimes",
+            "category": "desktop-shipping",
+            "file": "articles/20-desktop-runtimes.md",
+            "excerpt": "Static, packed and system PHPs: which one to use when, pack, fetch, import, the runtime config, and checking extensions.",
+            "published_at": "2026-12-04 11:10"
+        },
+        {
+            "slug": "desktop-installing",
+            "title": "Installing and uninstalling",
+            "category": "desktop-shipping",
+            "file": "articles/21-desktop-installing.md",
+            "excerpt": "--install for you or for everyone, what it adds, the first-run offer, hooks, --where, and removing it cleanly.",
+            "published_at": "2026-12-04 11:20"
+        },
+        {
+            "slug": "desktop-versions",
+            "title": "New versions",
+            "category": "desktop-shipping",
+            "file": "articles/22-desktop-versions.md",
+            "excerpt": "Version numbers, what happens on the user's computer when a new file arrives, keeping data across versions, and the id that never changes.",
+            "published_at": "2026-12-04 11:30"
+        },
+        {
+            "slug": "desktop-xepress-app",
+            "title": "xepress as a desktop app",
+            "category": "desktop-xepress",
+            "file": "articles/23-desktop-xepress-app.md",
+            "excerpt": "A whole CMS in a window: the example manifest, where its storage goes, building and running it, and what's different from a server.",
+            "published_at": "2026-12-04 11:40"
+        },
+        {
+            "slug": "desktop-how-it-works",
+            "title": "How it works inside",
+            "category": "desktop-inside",
+            "file": "articles/24-desktop-how-it-works.md",
+            "excerpt": "The single file, unpacking, PHP's server, the router, the token, the bridge and the control socket: and why each piece is there.",
+            "published_at": "2026-12-04 11:50"
+        },
+        {
+            "slug": "desktop-manifest-reference",
+            "title": "phpxe-desktop.json reference",
+            "category": "desktop-inside",
+            "file": "articles/25-desktop-manifest-reference.md",
+            "excerpt": "Every key of the manifest, with its default and an example.",
+            "published_at": "2026-12-04 12:00"
+        },
+        {
+            "slug": "desktop-command-reference",
+            "title": "Command reference",
+            "category": "desktop-inside",
+            "file": "articles/26-desktop-command-reference.md",
+            "excerpt": "Every phpxe-desktop command and option, and the options every built app understands.",
+            "published_at": "2026-12-04 12:10"
+        },
+        {
+            "slug": "desktop-troubleshooting",
+            "title": "Troubleshooting",
+            "category": "desktop-inside",
+            "file": "articles/27-desktop-troubleshooting.md",
+            "excerpt": "Blank windows, PHP that won't start, missing extensions, no display, logs, the inspector, and starting again from clean.",
+            "published_at": "2026-12-04 12:20"
+        },
+        {
+            "slug": "desktop-whats-next",
+            "title": "What's next",
+            "category": "desktop-inside",
+            "file": "articles/28-desktop-whats-next.md",
+            "excerpt": "Windows and macOS, protecting your code, serving from the archive, and how to follow along.",
+            "published_at": "2026-12-04 12:30"
+        }
+    ],
+    "menu": [
+        {
+            "home": true,
+            "label": "Home"
+        },
+        {
+            "category": "desktop",
+            "label": "The guide",
+            "children": [
+                {
+                    "category": "desktop-start"
+                },
+                {
+                    "category": "desktop-tutorial"
+                },
+                {
+                    "category": "desktop-writing"
+                },
+                {
+                    "category": "desktop-os"
+                },
+                {
+                    "category": "desktop-shipping"
+                },
+                {
+                    "category": "desktop-xepress"
+                },
+                {
+                    "category": "desktop-inside"
+                }
+            ]
+        },
+        {
+            "page": "get-phpxe-desktop",
+            "label": "Get it"
+        }
+    ]
+}

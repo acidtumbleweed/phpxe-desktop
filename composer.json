@@ -10,6 +10,6 @@
         "psr-4": { "Phpxe\\Desktop\\": "php/src/" }
     },
     "archive": {
-        "exclude": ["/launcher", "/examples", "/docs", "/.github"]
+        "exclude": ["/launcher", "/examples", "/docs", "/.github", "/guide"]
     }
 }

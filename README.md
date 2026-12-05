@@ -249,5 +249,7 @@ doctor` checks it all.
 | `launcher/src/install.rs` | `--install` / `--uninstall`. |
 | `php/src/Desktop.php` | The PHP library (composer `acidtumbleweed/phpxe-desktop`). |
 | `examples/hello` | The template (`new`), a phpxe app. |
+| `examples/todo` | The guide's tutorial app: a to-do list (SQLite, forms, dialogs, a file save). |
 | `examples/xepress` | xepress as a desktop app. |
+| `guide/` | The guide as an xepress content pack (`guide/README.md` says how to import it). |
 | `tests/e2e.sh`, `tests/e2e/app` | End-to-end tests. |

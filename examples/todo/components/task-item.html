@@ -1,0 +1,11 @@
+<li class="task" class:done="{task[done]}">
+    <form method="post" action="/toggle">
+        <input type="hidden" name="id" value="{task[id]}">
+        <button type="submit" class="tick" title="Done / not done"><if cond="{task[done]}">☑<else />☐</if></button>
+    </form>
+    <span class="title">{task[title]}</span>
+    <form method="post" action="/delete" data-confirm="Delete “{task[title]}”?">
+        <input type="hidden" name="id" value="{task[id]}">
+        <button type="submit" class="remove" title="Delete">✕</button>
+    </form>
+</li>

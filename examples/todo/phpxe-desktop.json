@@ -1,0 +1,51 @@
+{
+    "id": "com.example.todo",
+    "name": "To-do",
+    "version": "0.1.0",
+    "description": "Your to-do list, on your computer.",
+    "docroot": "public",
+    "entry": "public/index.php",
+    "php": {
+        "version": ">=8.2",
+        "extensions": [
+            "pdo_sqlite"
+        ]
+    },
+    "window": {
+        "width": 640,
+        "height": 720,
+        "minWidth": 420,
+        "minHeight": 400,
+        "icon": "icon.png",
+        "background": "#f6f4ef"
+    },
+    "build": {
+        "mode": "bundled",
+        "before": [
+            "vendor/bin/phpxe build pages build --config=phpxe.json --format=php"
+        ],
+        "exclude": [
+            "*.md",
+            "tests/",
+            "pages/",
+            "composer.lock"
+        ]
+    },
+    "dev": {
+        "watch": [
+            "pages",
+            "components",
+            "src",
+            "public"
+        ],
+        "run": [
+            "vendor/bin/phpxe build pages build --config=phpxe.json --format=php"
+        ]
+    },
+    "install": {
+        "prompt": false,
+        "categories": [
+            "Office"
+        ]
+    }
+}
