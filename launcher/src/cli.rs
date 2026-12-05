@@ -33,6 +33,9 @@ Signing (so people can check a download is yours and unchanged)
   phpxe-desktop key new [file]    A signing key (default ~/.config/phpxe-desktop/signing.key) and
                                   its public key (<file>.pub, the one you publish)
   phpxe-desktop key public [file] The public key of a signing key
+  phpxe-desktop key endorse <new public key> <backup key file>
+                                  A line by which your backup key vouches for a new main key: put
+                                  it in <main key file>.endorsements (or PHPXE_SIGNING_ENDORSEMENTS)
   phpxe-desktop sign <file> [--key <key file>|env]
                                   Writes <file>.sig (env = $PHPXE_SIGNING_KEY, for CI)
   phpxe-desktop verify <file> --public <hex> [--sig <file.sig>]
@@ -392,9 +395,11 @@ fn build(args: &[&str]) -> Result<()> {
     };
     let php = if built.protect == "none" { php } else { format!("{php}, code: {}", built.protect) };
     if let Some(source) = opts.get("sign") {
-        let key = sign::load(&default_key_source(source))?;
-        let sig = sign::sign(&built.file, &key)?;
-        eprintln!("Signed: {} (public key {})", sig.display(), sign::public_of(&key));
+        let source = default_key_source(source);
+        let key = sign::load(&source)?;
+        let endorsed = sign::endorsements_for(&key, &source)?;
+        let sig = sign::sign(&built.file, &key, &endorsed)?;
+        eprintln!("Signed: {} (public key {}{})", sig.display(), sign::public_of(&key), endorsed_note(&endorsed));
     }
     println!(
         "Built {} ({:.1} MB, {} files, {}).\n\nRun it:      {}\nInstall it:  {} --install",
@@ -425,9 +430,20 @@ fn key_cmd(args: &[&str]) -> Result<()> {
             println!("Its public key:   {public}\n                  (also in {})", f.with_extension("pub").display());
         }
         ["public", rest @ ..] => println!("{}", sign::public_of(&sign::load(&file(rest.first()).to_string_lossy())?)),
-        _ => bail!("phpxe-desktop key new [file] | key public [file]"),
+        ["endorse", public, rest @ ..] => {
+            let Some(by) = rest.first() else { bail!("phpxe-desktop key endorse <new public key> <backup key file>") };
+            println!("{}", sign::endorse(&sign::load(&file(Some(by)).to_string_lossy())?, public)?);
+        }
+        _ => bail!("phpxe-desktop key new [file] | key public [file] | key endorse <new public key> <backup key file>"),
     }
     Ok(())
+}
+
+fn endorsed_note(e: &[String]) -> String {
+    match e.len() {
+        0 => String::new(),
+        n => format!(", vouched for by {n} other key{}", if n == 1 { "" } else { "s" }),
+    }
 }
 
 /// A key source as given, or the default one: env PHPXE_SIGNING_KEY when it's set, else the default key file.
@@ -446,8 +462,9 @@ fn sign_cmd(args: &[&str]) -> Result<()> {
     let [file] = pos.as_slice() else { bail!("phpxe-desktop sign <file> [--key <key file>|env]") };
     let source = opts.get("key").cloned().unwrap_or_else(|| default_key_source(""));
     let key = sign::load(&source)?;
-    let sig = sign::sign(Path::new(file), &key)?;
-    println!("Signed: {} (public key {})", sig.display(), sign::public_of(&key));
+    let endorsed = sign::endorsements_for(&key, &source)?;
+    let sig = sign::sign(Path::new(file), &key, &endorsed)?;
+    println!("Signed: {} (public key {}{})", sig.display(), sign::public_of(&key), endorsed_note(&endorsed));
     Ok(())
 }
 
@@ -456,8 +473,12 @@ fn verify_cmd(args: &[&str]) -> Result<()> {
     let [file] = pos.as_slice() else { bail!("phpxe-desktop verify <file> --public <hex> [--sig <file.sig>]") };
     let public = opts.get("public").context("--public <the publisher's public key, hex>")?;
     let sig = opts.get("sig").map(PathBuf::from).unwrap_or_else(|| sign::sig_path(Path::new(file)));
-    sign::verify(Path::new(file), &sig, public)?;
-    println!("OK: {file} is signed by {public} and unchanged.");
+    let signer = sign::verify(Path::new(file), &sig, public)?;
+    if signer == public.trim().to_lowercase() {
+        println!("OK: {file} is signed by {public} and unchanged.");
+    } else {
+        println!("OK: {file} is signed by {signer}, which {public} vouches for, and unchanged.");
+    }
     Ok(())
 }
 

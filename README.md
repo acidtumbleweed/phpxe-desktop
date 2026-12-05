@@ -201,6 +201,27 @@ The `.sig` is four lines: `phpxe-desktop signature v1`, `key <public key>`, `sha
 README). [xe-market](https://github.com/acidtumbleweed/xe-market) installs only signed apps and pins each one's key.
 A lost key can't sign updates that people's installs will accept, so back it up.
 
+### A backup key
+
+Make a second key once and keep it offline (a USB stick, a password manager), never in CI:
+
+```bash
+phpxe-desktop key new ~/backup.key        # then move backup.key somewhere safe; publish backup.pub
+```
+
+List both public keys where your app is published (xe-market listings take `"keys": [main, backup]`); installs remember
+both. If the main key is ever lost or leaked, make a new main key and let the backup vouch for it:
+
+```bash
+phpxe-desktop key new ~/.config/phpxe-desktop/signing.key      # the new main key (move the old file away first)
+phpxe-desktop key endorse <the new public key> /media/usb/backup.key >> ~/.config/phpxe-desktop/signing.key.endorsements
+```
+
+Every `.sig` made with the new key then carries an `endorsed-by <backup key> <signature>` line (in CI, put the line in
+`PHPXE_SIGNING_ENDORSEMENTS`, a repository *variable*: it isn't secret), so installs that trust the backup accept the
+new key without asking anyone. `phpxe-desktop verify <file> --public <backup key>` accepts it too. Update your listings to
+the new main key and the backup.
+
 ## Installing
 
 A built file installs itself, so there's nothing else to make:

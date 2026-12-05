@@ -47,7 +47,9 @@ webview: WebKitGTK 4.1 on Linux) + PHP's built-in server + a PHP library (php/sr
   into a phar; install hooks are `require`d. No opcache bytecode shipping (phar files aren't file-cached; paths baked).
 - **Signing** (`sign.rs`): Ed25519 (ed25519-dalek), key file = hex seed (0600) + `.pub`, or env PHPXE_SIGNING_KEY
   (`env`); `<file>.sig` = header, key, sha256, sig over "phpxe-desktop signature v1\n<sha256>\n" (hex; PHP sodium
-  verifies it). `key new|public`, `sign`, `verify`, `build --sign`. xe-market pins each app's key.
+  verifies it). `key new|public|endorse`, `sign`, `verify`, `build --sign`. Backup keys: `endorsed-by <key> <sig over "phpxe-desktop key
+  endorsement v1\n<signer>\n">` lines in the .sig (from env PHPXE_SIGNING_ENDORSEMENTS + `<key file>.endorsements`,
+  checked when signing); `verify` accepts a signer the given key endorsed. xe-market pins each app's keys.
 - **Install** (`install.rs`, Linux): copy + `~/.local/bin` symlink + .desktop (`exec_quote`) + hicolor icon + mime
   XML, all listed in `installed.json` so `--uninstall` removes exactly those; `--system` = /opt + /usr/local (root).
 - Tests (must stay green): `cd launcher && cargo test`; `tests/e2e.sh launcher/target/release/phpxe-desktop` (needs

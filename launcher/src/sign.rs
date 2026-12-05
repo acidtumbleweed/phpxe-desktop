@@ -6,7 +6,15 @@
 //!                sha256 <the file's sha256, hex>
 //!                sig <Ed25519 signature of "phpxe-desktop signature v1\n<sha256>\n", hex>
 //!
+//!                endorsed-by <another public key, hex> <its signature of
+//!                            "phpxe-desktop key endorsement v1\n<this .sig's key>\n", hex>   (any number, optional)
+//!
 //! A signing key is a file holding the 32-byte secret seed in hex (0600), or env PHPXE_SIGNING_KEY (for CI).
+//!
+//! **Backup keys**: a second key kept offline vouches for a new main key (`key endorse`), so installs that trust the
+//! backup also accept files signed by the new key. Endorsements ride in every .sig: from env
+//! PHPXE_SIGNING_ENDORSEMENTS (lines) and from `<key file>.endorsements` beside a key file. They're public: only the
+//! keys are secret.
 
 use anyhow::{Context, Result, bail};
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
@@ -17,6 +25,59 @@ use std::path::{Path, PathBuf};
 
 pub const HEADER: &str = "phpxe-desktop signature v1";
 pub const ENV: &str = "PHPXE_SIGNING_KEY";
+pub const ENDORSE_HEADER: &str = "phpxe-desktop key endorsement v1";
+pub const ENV_ENDORSEMENTS: &str = "PHPXE_SIGNING_ENDORSEMENTS";
+
+/// What an endorsement signs: the public key it vouches for.
+pub fn endorsement_message(public: &str) -> String {
+    format!("{ENDORSE_HEADER}\n{public}\n")
+}
+
+/// `by` vouches for `public` (hex): the `endorsed-by …` line for .sig files.
+pub fn endorse(by: &SigningKey, public: &str) -> Result<String> {
+    let public = public.trim().to_lowercase();
+    VerifyingKey::from_bytes(&from_hex::<32>(&public, "the public key")?).context("that isn't an Ed25519 public key")?;
+    if public == public_of(by) {
+        bail!("a key can't vouch for itself: endorse a new main key with your backup key");
+    }
+    let sig = by.sign(endorsement_message(&public).as_bytes());
+    Ok(format!("endorsed-by {} {}", public_of(by), hex::encode(sig.to_bytes())))
+}
+
+/// Checks an `endorsed-by <key> <sig>` line for `public`. Returns the endorsing key.
+pub fn check_endorsement(line: &str, public: &str) -> Result<String> {
+    let parts: Vec<&str> = line.split_whitespace().collect();
+    let ["endorsed-by", by, sig] = parts.as_slice() else { bail!("not an endorsement line: {line}") };
+    let key = VerifyingKey::from_bytes(&from_hex::<32>(by, "the endorsing key")?).context("the endorsing key isn't an Ed25519 key")?;
+    let sig = Signature::from_bytes(&from_hex::<64>(sig, "the endorsement")?);
+    key.verify(endorsement_message(public).as_bytes(), &sig)
+        .map_err(|_| anyhow::anyhow!("the endorsement by {by} isn't for the key {public}"))?;
+    Ok(by.to_lowercase())
+}
+
+/// The endorsements to put in .sig files made with this key: env PHPXE_SIGNING_ENDORSEMENTS and `<key file>.endorsements`,
+/// each checked (one for another key is an error, so a mix-up is found when signing, not by the people installing).
+pub fn endorsements_for(key: &SigningKey, source: &str) -> Result<Vec<String>> {
+    let mut text = std::env::var(ENV_ENDORSEMENTS).unwrap_or_default();
+    if source != "env" {
+        let mut f = std::ffi::OsString::from(crate::package::expand_home(source));
+        f.push(".endorsements");
+        if let Ok(t) = fs::read_to_string(&f) {
+            text += "\n";
+            text += &t;
+        }
+    }
+    let public = public_of(key);
+    let mut out: Vec<String> = Vec::new();
+    for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+        check_endorsement(line, &public).with_context(|| format!("{ENV_ENDORSEMENTS} / .endorsements"))?;
+        let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !out.contains(&line) {
+            out.push(line);
+        }
+    }
+    Ok(out)
+}
 
 /// The message a signature covers.
 pub fn message(sha256: &str) -> String {
@@ -83,12 +144,17 @@ pub fn public_of(key: &SigningKey) -> String {
     hex::encode(key.verifying_key().to_bytes())
 }
 
-/// Signs `file` into `<file>.sig`. Returns the .sig path.
-pub fn sign(file: &Path, key: &SigningKey) -> Result<PathBuf> {
+/// Signs `file` into `<file>.sig`, with these endorsements of the key. Returns the .sig path.
+pub fn sign(file: &Path, key: &SigningKey, endorsements: &[String]) -> Result<PathBuf> {
     let sha = sha256_file(file)?;
     let sig = key.sign(message(&sha).as_bytes());
     let out = sig_path(file);
-    fs::write(&out, format!("{HEADER}\nkey {}\nsha256 {sha}\nsig {}\n", public_of(key), hex::encode(sig.to_bytes())))?;
+    let mut text = format!("{HEADER}\nkey {}\nsha256 {sha}\nsig {}\n", public_of(key), hex::encode(sig.to_bytes()));
+    for e in endorsements {
+        text += e;
+        text += "\n";
+    }
+    fs::write(&out, text)?;
     Ok(out)
 }
 
@@ -98,8 +164,9 @@ pub fn sig_path(file: &Path) -> PathBuf {
     PathBuf::from(s)
 }
 
-/// Checks `file` against its .sig and the expected public key (hex). Ok = signed by that key, unchanged.
-pub fn verify(file: &Path, sig_file: &Path, public: &str) -> Result<()> {
+/// Checks `file` against its .sig and the expected public key (hex): signed by that key, or by a key that one
+/// endorsed, and unchanged. Returns the key that signed it.
+pub fn verify(file: &Path, sig_file: &Path, public: &str) -> Result<String> {
     let text = fs::read_to_string(sig_file).with_context(|| format!("can't read {}", sig_file.display()))?;
     let mut lines = text.lines();
     if lines.next() != Some(HEADER) {
@@ -111,10 +178,18 @@ pub fn verify(file: &Path, sig_file: &Path, public: &str) -> Result<()> {
     if field("sha256").as_deref() != Some(sha.as_str()) {
         bail!("{} has changed since it was signed", file.display());
     }
-    let key = VerifyingKey::from_bytes(&from_hex::<32>(public, "the public key")?).context("that isn't an Ed25519 public key")?;
+    let public = public.trim().to_lowercase();
+    let signer = field("key").context("the signature has no key line")?.to_lowercase();
+    if signer != public {
+        let endorsed = text.lines().filter(|l| l.starts_with("endorsed-by ")).any(|l| check_endorsement(l, &signer).ok().as_deref() == Some(public.as_str()));
+        if !endorsed {
+            bail!("it's signed by {signer}, which isn't that key and isn't endorsed by it");
+        }
+    }
+    let key = VerifyingKey::from_bytes(&from_hex::<32>(&signer, "the public key")?).context("that isn't an Ed25519 public key")?;
     let sig = Signature::from_bytes(&from_hex::<64>(&sig_hex, "the signature")?);
-    key.verify(message(&sha).as_bytes(), &sig).map_err(|_| anyhow::anyhow!("the signature isn't from that key"))?;
-    Ok(())
+    key.verify(message(&sha).as_bytes(), &sig).map_err(|_| anyhow::anyhow!("the signature isn't valid"))?;
+    Ok(signer)
 }
 
 #[cfg(test)]
@@ -134,12 +209,43 @@ mod tests {
         assert_eq!(public_of(&key), public);
         let file = dir.join("app");
         fs::write(&file, b"an app").unwrap();
-        let sig = sign(&file, &key).unwrap();
+        let sig = sign(&file, &key, &[]).unwrap();
         verify(&file, &sig, &public).unwrap();
         let other = new_key(&dir.join("other.key")).unwrap();
         assert!(verify(&file, &sig, &other).is_err(), "another key");
         fs::write(&file, b"an app, changed").unwrap();
         assert!(verify(&file, &sig, &public).is_err(), "changed file");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_backup_key_vouches_for_a_new_main_key() {
+        let dir = std::env::temp_dir().join(format!("phpxe-endorse-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let backup_pub = new_key(&dir.join("backup.key")).unwrap();
+        let backup = load(dir.join("backup.key").to_str().unwrap()).unwrap();
+        let main_pub = new_key(&dir.join("main.key")).unwrap();
+        let main = load(dir.join("main.key").to_str().unwrap()).unwrap();
+        let line = endorse(&backup, &main_pub).unwrap();
+        assert!(endorse(&backup, &backup_pub).is_err(), "not itself");
+        assert_eq!(check_endorsement(&line, &main_pub).unwrap(), backup_pub);
+        assert!(check_endorsement(&line, &backup_pub).is_err(), "only for the key it names");
+        // Beside the key file, it's carried into every .sig; one for another key is refused.
+        fs::write(dir.join("main.key.endorsements"), format!("# from my backup key\n{line}\n")).unwrap();
+        let src = dir.join("main.key").to_string_lossy().to_string();
+        let found = endorsements_for(&main, &src).unwrap();
+        assert_eq!(found, vec![line.clone()]);
+        assert!(endorsements_for(&backup, dir.join("x.key").to_str().unwrap()).unwrap().is_empty());
+        let file = dir.join("app");
+        fs::write(&file, b"an app").unwrap();
+        let sig = sign(&file, &main, &found).unwrap();
+        assert_eq!(verify(&file, &sig, &main_pub).unwrap(), main_pub);
+        assert_eq!(verify(&file, &sig, &backup_pub).unwrap(), main_pub, "accepted for the backup key");
+        let stranger = new_key(&dir.join("s.key")).unwrap();
+        assert!(verify(&file, &sig, &stranger).is_err());
+        fs::write(dir.join("backup.key.endorsements"), &line).unwrap();
+        assert!(endorsements_for(&backup, dir.join("backup.key").to_str().unwrap()).is_err(), "an endorsement of another key");
         fs::remove_dir_all(&dir).unwrap();
     }
 }
