@@ -28,6 +28,9 @@ pub struct Server {
     pub port: u16,
     pub token: String,
     pub log: Option<PathBuf>,
+    /// The local API's secret ("" without one) and the file that advertises it.
+    pub secret: String,
+    advert: Option<PathBuf>,
 }
 
 impl Server {
@@ -61,6 +64,7 @@ impl Server {
     }
 
     pub fn stop(&mut self) {
+        self.unadvertise();
         let pid = self.child.id() as i32;
         // PHP's workers are its children: the whole group goes.
         unsafe {
@@ -77,6 +81,40 @@ impl Server {
             libc::kill(-pid, libc::SIGKILL);
         }
         let _ = self.child.wait();
+    }
+}
+
+impl Server {
+    /// Tells this user's other programs where the local API is: services/<id>.json in the private folder (0600):
+    /// {id, name, version, url, secret, paths, pid}.
+    fn advertise(&mut self, m: &Manifest, places: &Places) -> Result<()> {
+        use std::os::unix::fs::OpenOptionsExt;
+        let dir = crate::launch::private_dir()?.join("services");
+        fs::create_dir_all(&dir)?;
+        let file = dir.join(format!("{}.json", m.id));
+        let tmp = dir.join(format!(".{}.{}.tmp", m.id, std::process::id()));
+        let body = serde_json::json!({
+            "id": m.id, "name": m.name, "version": places.version, "url": self.origin(), "secret": self.secret,
+            "paths": m.local_api, "pid": std::process::id(),
+        });
+        let mut f = OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
+        std::io::Write::write_all(&mut f, serde_json::to_string_pretty(&body)?.as_bytes())?;
+        fs::rename(&tmp, &file)?;
+        self.advert = Some(file);
+        Ok(())
+    }
+
+    /// Removes the advert, unless another run of the app has written its own since.
+    fn unadvertise(&mut self) {
+        if let Some(file) = self.advert.take() {
+            let ours = fs::read_to_string(&file)
+                .ok()
+                .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+                .is_some_and(|v| v["pid"].as_u64() == Some(std::process::id() as u64));
+            if ours {
+                let _ = fs::remove_file(&file);
+            }
+        }
     }
 }
 
@@ -127,6 +165,7 @@ pub fn environment(m: &Manifest, places: &Places, token: &str, opts: &Options) -
         ("PHPXE_DESKTOP".to_string(), "1".to_string()),
         ("PHPXE_DEV".into(), if opts.dev { "1" } else { "0" }.into()),
         ("PHPXE_TOKEN".into(), token.into()),
+        ("PHPXE_LOCAL_API".into(), serde_json::to_string(&m.local_api).unwrap_or_else(|_| "[]".into())),
         ("PHPXE_CONTROL".into(), opts.control.to_string_lossy().into()),
         ("PHPXE_APP_ID".into(), m.id.clone()),
         ("PHPXE_APP_VERSION".into(), places.version.clone()),
@@ -165,6 +204,7 @@ pub fn start(php: &Php, m: &Manifest, places: &Places, opts: &Options) -> Result
         bail!("the app's entry {} doesn't exist", m.entry);
     }
     let token = token();
+    let secret = if m.local_api.is_empty() { String::new() } else { self::token() };
     let log = if opts.dev { None } else { Some(places.cache.join("logs/php.log")) };
     let mut last = String::new();
     // The same port every run when it's free, so the window's storage (localStorage, IndexedDB) belongs to one
@@ -184,6 +224,7 @@ pub fn start(php: &Php, m: &Manifest, places: &Places, opts: &Options) -> Result
             c.env(k, v);
         }
         c.env("PHPXE_LIB", &lib);
+        c.env("PHPXE_LOCAL_SECRET", &secret);
         c.env("PHP_CLI_SERVER_WORKERS", m.php.workers.unwrap_or(4).clamp(1, 64).to_string());
         c.stdin(Stdio::null());
         match &log {
@@ -207,9 +248,14 @@ pub fn start(php: &Php, m: &Manifest, places: &Places, opts: &Options) -> Result
             });
         }
         let child = c.spawn().with_context(|| format!("can't start {}", php.binary.display()))?;
-        let mut server = Server { child, port, token: token.clone(), log: log.clone() };
+        let mut server = Server { child, port, token: token.clone(), log: log.clone(), secret: secret.clone(), advert: None };
         match wait_ready(&mut server) {
-            Ok(()) => return Ok(server),
+            Ok(()) => {
+                if !m.local_api.is_empty() {
+                    server.advertise(m, places).context("can't advertise the local API")?;
+                }
+                return Ok(server);
+            }
             Err(e) => last = e.to_string(),
         }
     }

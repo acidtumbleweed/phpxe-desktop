@@ -33,6 +33,8 @@ pub enum UserEvent {
     Downloaded { path: Option<PathBuf>, ok: bool },
     /// `phpxe-desktop run`: files changed.
     Reload,
+    /// The tray icon: "open" (a click or Open) or "quit".
+    Tray(String),
 }
 
 pub struct Config {
@@ -44,6 +46,8 @@ pub struct Config {
     pub start: String,
     pub control: PathBuf,
     pub control_listener: UnixListener,
+    /// Started at login: no window until asked (where there's a tray).
+    pub background: bool,
     /// Called with the event loop's proxy before it starts (watchers).
     pub on_start: Option<Box<dyn FnOnce(EventLoopProxy<UserEvent>)>>,
 }
@@ -70,6 +74,8 @@ struct App {
     /// The latest notifications' handles. Each holds the D-Bus connection that sent it, and GNOME Shell removes a
     /// window-owning app's notifications as soon as their sender's connection closes: dropped at once, they vanished.
     notifications: std::collections::VecDeque<notify_rust::NotificationHandle>,
+    /// The tray icon, where the desktop shows one (background.tray).
+    tray: Option<crate::tray::Tray>,
 }
 
 pub fn run(config: Config) -> ! {
@@ -96,8 +102,10 @@ pub fn run(config: Config) -> ! {
         icon,
         clipboard: None,
         notifications: std::collections::VecDeque::new(),
+        tray: None,
     };
     let control = config.control;
+    let background = config.background;
     let first = app.server.first_url(&config.start);
     let mut started = false;
     let mut last_check = Instant::now();
@@ -106,13 +114,35 @@ pub fn run(config: Config) -> ! {
         match event {
             Event::NewEvents(StartCause::Init) if !started => {
                 started = true;
-                if let Err(e) = app.open(target, &first, Some("main".into()), &json!({})) {
-                    fatal(&app.m.name, &format!("The window can't open: {e:#}"));
-                    *flow = ControlFlow::Exit;
+                if app.m.background.tray {
+                    app.tray = crate::tray::Tray::new(&app.m.id, &app.m.name, app.icon.as_ref(), app.proxy.clone());
+                }
+                // Started at login: wait in the tray; without one, the window opens minimised.
+                let hidden = background && app.tray.is_some();
+                if !hidden {
+                    match app.open(target, &first, Some("main".into()), &json!({})) {
+                        Ok(_) if background => {
+                            if let Ok(w) = app.target(&json!({}), None) {
+                                w.window.set_minimized(true);
+                            }
+                        }
+                        Ok(_) => {}
+                        Err(e) => {
+                            fatal(&app.m.name, &format!("The window can't open: {e:#}"));
+                            *flow = ControlFlow::Exit;
+                        }
+                    }
                 }
             }
             Event::WindowEvent { window_id, event: WindowEvent::CloseRequested, .. } => {
-                app.windows.remove(&window_id);
+                if app.m.keeps_running() && app.windows.len() == 1 && app.tray.is_none() {
+                    // Nowhere to come back from: it stays on, minimised.
+                    if let Some(w) = app.windows.get(&window_id) {
+                        w.window.set_minimized(true);
+                    }
+                } else {
+                    app.windows.remove(&window_id);
+                }
             }
             Event::WindowEvent { window_id, event: WindowEvent::Destroyed, .. } => {
                 app.windows.remove(&window_id);
@@ -127,11 +157,12 @@ pub fn run(config: Config) -> ! {
                 app.windows.clear();
             }
         }
-        if started && app.windows.is_empty() {
+        if started && app.windows.is_empty() && !(app.m.keeps_running() && app.tray.is_some()) {
             *flow = ControlFlow::Exit;
         }
         if let ControlFlow::Exit = *flow {
             app.windows.clear();
+            app.tray = None;
             app.server.stop();
             let _ = std::fs::remove_file(&control);
             // Leave now: GTK's loop only looks at ControlFlow::Exit when another event comes, and with every window
@@ -203,7 +234,28 @@ impl App {
                     let _ = w.webview.evaluate_script("location.reload()");
                 }
             }
+            UserEvent::Tray(what) => match what.as_str() {
+                "quit" => *flow = ControlFlow::Exit,
+                _ => {
+                    if let Err(e) = self.show(target) {
+                        eprintln!("can't open the window: {e:#}");
+                    }
+                }
+            },
         }
+    }
+
+    /// Brings the app forward: its main window (or any), else a new main window on the start page.
+    fn show(&mut self, target: &EventLoopWindowTarget<UserEvent>) -> Result<()> {
+        if let Ok(w) = self.target(&json!({}), None) {
+            w.window.set_visible(true);
+            w.window.set_minimized(false);
+            w.window.set_focus();
+        } else {
+            let first = self.server.first_url(&self.m.start);
+            self.open(target, &first, Some("main".into()), &json!({}))?;
+        }
+        Ok(())
     }
 
     /// Opens a window on `url` (a path of the app, or a full address of it). Returns its label.
@@ -310,8 +362,32 @@ impl App {
                 "id": self.m.id, "name": self.m.name, "version": self.m.version, "dev": self.dev,
                 "data": self.places.data, "cache": self.places.cache, "app": self.places.app,
                 "home": self.places.home, "downloads": self.places.downloads, "origin": self.origin,
-                "launcher": env!("CARGO_PKG_VERSION"),
+                "launcher": env!("CARGO_PKG_VERSION"), "tray": self.tray.is_some(),
+                "keepsRunning": self.m.keeps_running() && self.tray.is_some(),
+                "autostart": crate::autostart::enabled(&self.m),
+                "installed": crate::install::installed(&self.m).is_some(),
             }),
+            // Start at login: {on} switches it (needs the app installed); without, says whether it does.
+            "app.autostart" => {
+                if let Some(on) = args.get("on").and_then(Value::as_bool) {
+                    if self.dev {
+                        bail!("starting at login is for the installed app (not while developing)");
+                    }
+                    crate::autostart::set(&self.m, on)?;
+                }
+                json!(crate::autostart::enabled(&self.m))
+            }
+            // The tray icon's tooltip (e.g. "3 requests today") and whether it asks for attention.
+            "tray.set" => {
+                let Some(tray) = self.tray.as_ref() else { return Ok(json!(false)) };
+                if let Some(t) = s("tooltip") {
+                    tray.set_tooltip(&t);
+                }
+                if let Some(a) = args.get("attention").and_then(Value::as_bool) {
+                    tray.set_attention(a);
+                }
+                json!(true)
+            }
             "app.quit" => {
                 *flow = ControlFlow::Exit;
                 Value::Null
@@ -328,13 +404,7 @@ impl App {
                     }
                 }
                 if !opened {
-                    if let Ok(w) = self.target(&json!({}), None) {
-                        w.window.set_minimized(false);
-                        w.window.set_focus();
-                    } else {
-                        let start = self.m.start.clone();
-                        self.open(target, &start, Some("main".into()), &json!({}))?;
-                    }
+                    self.show(target)?;
                 }
                 Value::Null
             }

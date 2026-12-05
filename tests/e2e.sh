@@ -47,6 +47,22 @@ done
 "$work/e2e" --uninstall --purge >/dev/null
 [ -e "$data" ] && { echo "FAIL --purge left $data"; fail=1; } || echo "ok   --purge"
 
+echo "== background: tray, autostart, local API"
+"$bin" build "$root/tests/e2e/background" -o "$work/e2e-bg" >/dev/null
+"$work/e2e-bg" --install >/dev/null
+auto=$HOME/.config/autostart/dev.phpxe.e2e-bg.desktop
+grep -q -- "--phpxe-background" "$auto" 2>/dev/null && ok_auto=1 || ok_auto=0
+[ $ok_auto = 1 ] && echo "ok   autostart entry" || { echo "FAIL no autostart entry"; fail=1; }
+if command -v python3.12 >/dev/null && python3.12 -c "from gi.repository import Gio" 2>/dev/null; then
+    timeout 120 xvfb-run -a -s "-screen 0 1024x768x24" dbus-launch --exit-with-session \
+        "$root/tests/e2e/background-session.sh" "$HOME/.local/share/phpxe-desktop/apps/dev.phpxe.e2e-bg/phpxe-desktop-e2e-background" "$work" || fail=1
+else
+    echo "(no python3.12 with PyGObject: the tray isn't checked)"
+fi
+grep -q "^Hidden=true" "$auto" 2>/dev/null && echo "ok   autostart switched off stays as Hidden=true" || echo "(autostart off not checked)"
+"$work/e2e-bg" --uninstall >/dev/null
+[ -e "$auto" ] && { echo "FAIL the autostart entry stayed"; fail=1; } || echo "ok   uninstall removes the autostart entry"
+
 echo "== bundled PHP (packed from $(command -v php))"
 "$bin" runtime pack "$(command -v php)" --name e2e-php
 "$bin" build "$root/tests/e2e/app" --mode bundled --runtime e2e-php -o "$work/e2e-bundled"

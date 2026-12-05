@@ -6,6 +6,7 @@
 
 #[cfg(feature = "gui")]
 mod app;
+mod autostart;
 mod cli;
 mod console;
 mod install;
@@ -18,6 +19,8 @@ mod runtime;
 mod server;
 mod setup;
 mod sign;
+#[cfg(feature = "gui")]
+mod tray;
 mod version;
 
 fn main() {

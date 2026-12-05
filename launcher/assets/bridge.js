@@ -26,7 +26,11 @@
     call,
     dev,
     label,
-    app: { info: () => call('app.info'), quit: () => call('app.quit') },
+    app: {
+        info: () => call('app.info'), quit: () => call('app.quit'),
+        autostart: (on) => call('app.autostart', on === undefined ? {} : { on: !!on }),
+    },
+    tray: { set: (opts) => call('tray.set', opts || {}) },
     window: {
       open: (url, opts = {}) => call('window.open', { ...opts, url }),
       close: win('close'),

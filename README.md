@@ -44,7 +44,7 @@ curl -fsSL https://raw.githubusercontent.com/acidtumbleweed/phpxe-desktop/main/i
    (~/.local/bin, its installer checked) and Rust (rustup, just for you).
 
 Options: `--dev`/`--no-dev`, `--no-market`, `--no-deps` (say what's missing instead of installing packages),
-`--version v0.4.0`, `--system` (the command for everyone, /usr/local/bin), `--yes` (no questions). Running it again
+`--version v0.5.0`, `--system` (the command for everyone, /usr/local/bin), `--yes` (no questions). Running it again
 updates phpxe-desktop and xe-market. A downloaded `phpxe-desktop` file run with no command offers `setup` too.
 
 | Command | |
@@ -115,6 +115,8 @@ An app is a folder with a `phpxe-desktop.json`:
 | `mounts` | URL prefixes served from folders outside the app, such as `{"/uploads": "{data}/uploads"}`. Only files inside them are served. |
 | `folders` | Folders to create before the app starts. |
 | `singleInstance` | A second start goes to the running app (default `true`). |
+| `background.*` | `tray` (an icon in the tray with Open and Quit; closing the last window leaves it running there), `keepRunning` (default: `tray`; without a tray, closing minimises instead), `autostart` (start at login without a window, from the install on; the person can switch it off). See [Background apps](#background-apps). |
+| `localApi` | URL prefixes other programs of the same OS user may call, such as `["/v1/"]`. See [A local API](#a-local-api). |
 | `build.mode` | `bundled` (PHP inside the file) or `system` (this computer's PHP, from the runtime config); console apps also `script` (one PHP file). |
 | `build.runtime` | The PHP to bundle: a runtime name, a folder, a `.tar.gz`, or a php binary. By default, the newest stored runtime that fits. |
 | `build.before` | Commands run in the app folder before packaging. |
@@ -275,9 +277,53 @@ sudo ./notes --install --system   # for everyone: /opt/phpxe-desktop/<id>/, /usr
 ./notes --uninstall          # removes exactly what the install added (its data stays)
 ./notes --uninstall --purge  # … and its data and cache
 ./notes --where              # where it keeps things
+./notes --background         # start as at login (background apps: in the tray)
 ```
 
 With `install.prompt` the first run offers to install it (once). Installing again, from a newer file, updates it.
+
+## Background apps
+
+An app that has to keep running (a local server other apps use, a sync, a watcher) says so in its manifest:
+
+```json
+"background": {"tray": true, "autostart": true}
+```
+
+- **Tray**: an icon (the app's own) in the system tray with *Open* and *Quit*; clicking it opens the window. Closing the
+  last window leaves the app running there. It's a StatusNotifierItem, which KDE, most other desktops and GNOME with
+  the AppIndicator extension show. Where nothing shows tray icons, the window opens as usual and closing it minimises
+  it instead (`keepRunning`), so the app still keeps running. `PHPXE_NO_TRAY=1` turns the tray off.
+- **Autostart**: installing writes `~/.config/autostart/<id>.desktop`, which starts the app at login with
+  `--background` (no window where there's a tray, else a minimised one). Uninstalling removes it. The person's choice
+  wins: `phpxe.app.autostart(false)` / `Desktop::Autostart(false)` keeps the file with `Hidden=true`, and a later install
+  leaves it alone.
+- `phpxe.tray.set({tooltip, attention})` / `Desktop::SetTray($tooltip, $attention)` changes the icon's tooltip and
+  marks it as needing attention.
+
+## A local API
+
+`"localApi": ["/v1/"]` lets other programs **of the same OS user** call those paths of the running app, and nothing
+else: no sign-in, never the network.
+
+- At start the app writes `$XDG_RUNTIME_DIR/phpxe-desktop/services/<id>.json` (else `/tmp/phpxe-desktop-<uid>/services`;
+  the folder is 0700, the file 0600). It holds the address, the paths and a secret made for this run, and is removed
+  when the app ends.
+- A request to those paths must carry `X-Phpxe-Secret`. The secret header is removed before PHP sees it.
+- Requests with an `Origin` header (web pages in a browser) are refused, and so is every other path.
+- In the app, `$_SERVER['PHPXE_LOCAL_API'] === '1'` (`LocalApi::IsLocalCall()`) marks such a request.
+
+From another PHP program, `Phpxe\Desktop\LocalApi` finds the app and sends the secret:
+
+```php
+use Phpxe\Desktop\LocalApi;
+
+$agent = LocalApi::Find('dev.xe.agent');        // null when it isn't running
+$reply = $agent?->Post('/v1/messages', ['task' => 'caption', 'input' => '…']);
+foreach (LocalApi::Running() as $app) echo "$app->name $app->url\n";
+```
+
+Any other language reads the same JSON file and sends the header.
 
 ## The OS from PHP
 
@@ -305,6 +351,7 @@ if (Desktop::IsDesktop()) {
 | `Emit($name, $data, $label)` | An event for the pages. |
 | `OpenFile`, `OpenFiles`, `OpenFolder`, `SaveFile`, `Message` | Dialogs (they wait for the answer). |
 | `Notify`, `GetClipboard`, `SetClipboard`, `OpenExternal` | Notifications, the clipboard, the browser or the file's own app. |
+| `Autostart($on)`, `SetTray($tooltip, $attention)` | Starting at login, the tray icon (see [Background apps](#background-apps)). |
 | `Call($command, $args)`, `Quit()` | Any launcher command. |
 
 PHP is the app's way to the file system and the network, as on any server: `file_get_contents`, PDO, curl and so on
@@ -324,6 +371,8 @@ await phpxe.dialog.save({name: 'notes.txt'});   // a path or null
 await phpxe.dialog.message('Delete it?', {buttons: 'yesno', kind: 'warning'});  // true/false
 await phpxe.notify('Done', 'Everything is saved.');
 await phpxe.clipboard.write('text'); await phpxe.clipboard.read();
+await phpxe.app.autostart(); await phpxe.app.autostart(false);  // starts at login? / switch it
+await phpxe.tray.set({tooltip: '3 requests today', attention: true});
 await phpxe.shell.open('https://example.com');  // the browser (pages open web addresses only; files from PHP)
 phpxe.on('saved', (data) => …);                 // events from Desktop::Emit or phpxe.emit
 ```
@@ -376,7 +425,8 @@ doctor` checks it all.
 | `launcher/src/server.rs`, `assets/router.php` | PHP's server, the token, mounts, the front controller. |
 | `launcher/src/app.rs`, `assets/bridge.js` | Windows, `window.phpxe`, the control socket for PHP, dialogs, notifications, clipboard. |
 | `launcher/src/install.rs` | `--install` / `--uninstall`. |
-| `php/src/Desktop.php` | The PHP library (composer `acidtumbleweed/phpxe-desktop`). |
+| `launcher/src/tray.rs`, `autostart.rs` | The tray icon (StatusNotifierItem + dbusmenu over gio), starting at login. |
+| `php/src/Desktop.php`, `LocalApi.php` | The PHP library (composer `acidtumbleweed/phpxe-desktop`); calling another app's local API. |
 | `examples/hello` | The template (`new`), a phpxe app. |
 | `examples/todo` | The guide's tutorial app: a to-do list (SQLite, forms, dialogs, a file save). |
 | `examples/xepress` | xepress as a desktop app. |

@@ -1,0 +1,9 @@
+{
+    "id": "dev.phpxe.e2e-bg",
+    "name": "phpxe-desktop e2e background",
+    "php": { "version": ">=8.1" },
+    "window": { "width": 600, "height": 400, "icon": "icon.png" },
+    "build": { "mode": "system" },
+    "background": { "tray": true, "autostart": true },
+    "localApi": ["/api/"]
+}

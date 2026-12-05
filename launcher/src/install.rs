@@ -186,6 +186,12 @@ pub fn install(m: &Manifest, file: &Path, app: &Places, php: &Php, system: bool)
     refresh(&p);
     let record = Installed { id: m.id.clone(), version: m.version.clone(), file: target.clone(), system, files, kind: m.kind.clone(), command: command.clone() };
     fs::write(p.base.join("installed.json"), serde_json::to_string_pretty(&record)?)?;
+    // Start at login, unless the person already chose (a system install leaves it to each person: app.autostart).
+    if m.background.autostart && !system && !crate::autostart::decided(m) {
+        if let Err(e) = crate::autostart::set(m, true) {
+            eprintln!("Note: it won't start at login: {e:#}");
+        }
+    }
 
     if let Some(script) = &m.install.after_install {
         hook(m, app, php, script, "after install");
@@ -214,6 +220,9 @@ pub fn uninstall(m: &Manifest, app: &Places, php: Option<&Php>, purge: bool) -> 
     let p = places(m, rec.system);
     for f in &rec.files {
         let _ = fs::remove_file(f);
+    }
+    if !rec.system {
+        crate::autostart::remove(m);
     }
     refresh(&p);
     let _ = fs::remove_dir_all(&p.base);
@@ -337,7 +346,7 @@ fn path_has(dir: &Path) -> bool {
 }
 
 /// A path for a .desktop Exec line: quoted, with the characters the spec reserves escaped.
-fn exec_quote(p: &Path) -> String {
+pub fn exec_quote(p: &Path) -> String {
     let s = p.to_string_lossy();
     let mut out = String::from("\"");
     for c in s.chars() {

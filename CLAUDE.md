@@ -66,4 +66,12 @@ webview: WebKitGTK 4.1 on Linux) + PHP's built-in server + a PHP library (php/sr
   `#[cfg(feature = "gui")]`; check both builds. Launcher options are `--phpxe-*` (`launch::split_options`; window
   apps also take the bare ones). build.mode `script` = assets/script.php (its own unpack, version ranges and console
   install, kept in step with payload.rs, version.rs and install.rs) + a stored zip + the trailer.
+- **Background apps** (manifest `background`, `localApi`): `tray.rs` = our own StatusNotifierItem + com.canonical.dbusmenu
+  over gio (no tray crate: tray-icon/ksni added 1.3 MB); shown only while org.kde.StatusNotifierWatcher exists
+  (re-registers when it appears), `PHPXE_NO_TRAY` off. D-Bus replies are tuples: build them with
+  `Variant::tuple_from_iter` (a Rust tuple holding a Variant serialises as `(v)`). `Manifest::keeps_running()`; app.rs
+  hides instead of exiting / minimises without a tray. `autostart.rs` = XDG autostart (`--phpxe-background`, off =
+  `Hidden=true`, only removed with its marker). Local API: `server.rs` advert (0600, temp + rename, pid-checked removal)
+  + router.php (secret header, no `Origin`, only the prefixes; `PHPXE_LOCAL_API`) + `php/src/LocalApi.php`.
+  e2e: `tests/e2e/background-session.sh` with `tray-host.py` (a stand-in watcher; needs python3 gi).
 - Keep the release launcher small (profile.release: opt-level s, lto, strip, panic abort); it's in every app.

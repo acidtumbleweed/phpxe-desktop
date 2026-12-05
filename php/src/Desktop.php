@@ -159,6 +159,22 @@ final class Desktop
 
     // endregion
 
+    // region Background (manifest `background`)
+
+    /** Starts at login? With $on, switches it (the installed app only). */
+    public static function Autostart(?bool $on = null): bool
+    {
+        return (bool)self::Call('app.autostart', $on === null ? [] : ['on' => $on]);
+    }
+
+    /** The tray icon's tooltip and whether it asks for attention. */
+    public static function SetTray(?string $tooltip = null, ?bool $attention = null): void
+    {
+        self::Call('tray.set', array_filter(['tooltip' => $tooltip, 'attention' => $attention], fn($v) => $v !== null));
+    }
+
+    // endregion
+
     /** Any launcher command ("window.maximize", ['on' => true]); throws DesktopException with the launcher's reason. */
     public static function Call(string $command, array $args = []): mixed
     {

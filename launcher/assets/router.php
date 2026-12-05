@@ -9,6 +9,9 @@
  *   2. Mounted folders (manifest "mounts": {"/uploads": "{data}/uploads"}) are served as files.
  *   3. Files under the docroot are served as they are (PHP files aside).
  *   4. Everything else goes to the app's entry (its front controller), as if it were the router itself.
+ *   The local API (manifest "localApi": ["/v1/"]) is the one way in for other programs: a request under one of those
+ *   prefixes that carries the run's secret (X-Phpxe-Secret, from the advert only this OS user can read) goes to the
+ *   entry with $_SERVER['PHPXE_LOCAL_API'] = '1'. Browsers' pages never get in (any Origin header is refused).
  * The Phpxe\Desktop\Desktop class is loaded first, so every app can talk to its windows and the OS.
  */
 
@@ -22,6 +25,35 @@ if ($token === '' || $host !== '127.0.0.1:' . $_SERVER['SERVER_PORT'])
     return true;
 }
 $path = rawurldecode(parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH) ?: '/');
+
+$local = false;
+foreach ((array)json_decode((string)getenv('PHPXE_LOCAL_API'), true) as $prefix)
+    if (is_string($prefix) && $prefix !== '' && str_starts_with($path, $prefix))
+        $local = true;
+$secret = (string)getenv('PHPXE_LOCAL_SECRET');
+$given = (string)($_SERVER['HTTP_X_PHPXE_SECRET'] ?? '');
+unset($_SERVER['HTTP_X_PHPXE_SECRET']);
+if ($local && $given !== '')
+{
+    if (isset($_SERVER['HTTP_ORIGIN']) || $secret === '' || !hash_equals($secret, $given))
+    {
+        http_response_code(403);
+        header('Content-Type: application/json');
+        echo json_encode(['error' => ['type' => 'forbidden', 'message' => 'Wrong or missing secret: read it from the app\'s advert.']]), "\n";
+        return true;
+    }
+    require_once getenv('PHPXE_LIB');
+    $_SERVER['PHPXE_LOCAL_API'] = '1';
+    $entry = (string)getenv('PHPXE_ENTRY');
+    $_SERVER['SCRIPT_FILENAME'] = $entry;
+    $_SERVER['SCRIPT_NAME'] = $_SERVER['PHP_SELF'] = '/' . basename($entry);
+    if (!str_starts_with($entry, 'phar://'))
+        chdir(dirname($entry));
+    unset($token, $host, $given, $secret, $local, $prefix);
+    $phpxeResult = require $entry;
+    return $phpxeResult === false ? false : true;
+}
+unset($secret, $local, $prefix);
 
 if (!hash_equals($token, (string)($_COOKIE['phpxe_token'] ?? '')))
 {

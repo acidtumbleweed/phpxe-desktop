@@ -353,8 +353,9 @@ fn run_window(m: Manifest, dir: PathBuf, php: runtime::Php, app_args: Vec<String
         app_dir: dir,
         php,
         dev: true,
-        args: app_args,
+        args: app_args.clone(),
         hash: String::new(),
+        background: app_args.iter().any(|a| a == "--phpxe-background"),
         on_start: Some(Box::new(move |proxy| watch(m2, dir2, proxy))),
     })
 }

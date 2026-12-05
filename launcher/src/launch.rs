@@ -23,6 +23,8 @@ pub struct Launch {
     pub args: Vec<String>,
     /// The package's hash ("" while developing).
     pub hash: String,
+    /// Started at login (`--phpxe-background`): no window until asked, where there's a tray.
+    pub background: bool,
     pub on_start: Option<Box<dyn FnOnce(EventLoopProxy<UserEvent>)>>,
 }
 
@@ -59,14 +61,14 @@ pub fn launch(l: Launch) -> Result<()> {
         start,
         control,
         control_listener: listener,
+        background: l.background,
         on_start: l.on_start,
     })
 }
 
-#[cfg(feature = "gui")]
-/// The app's control socket: short (a socket path has a ~100 byte limit) and private: in $XDG_RUNTIME_DIR, else a
-/// folder of this user's own in /tmp. The same for every run of the app, so a second start finds the first.
-pub fn control_path(id: &str, dev: bool) -> Result<PathBuf> {
+/// This user's private folder for running apps: $XDG_RUNTIME_DIR/phpxe-desktop, else a folder of this user's own in
+/// /tmp; 0700, and refused when it belongs to someone else.
+pub fn private_dir() -> Result<PathBuf> {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     let uid = unsafe { libc::getuid() };
     let dir = match dirs::runtime_dir() {
@@ -79,6 +81,14 @@ pub fn control_path(id: &str, dev: bool) -> Result<PathBuf> {
         bail!("{} belongs to someone else", dir.display());
     }
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
+    Ok(dir)
+}
+
+#[cfg(feature = "gui")]
+/// The app's control socket: short (a socket path has a ~100 byte limit) and private (in `private_dir`). The same for
+/// every run of the app, so a second start finds the first.
+pub fn control_path(id: &str, dev: bool) -> Result<PathBuf> {
+    let dir = private_dir()?;
     let mut h: u64 = 0xcbf29ce484222325;
     for b in id.bytes() {
         h = (h ^ b as u64).wrapping_mul(0x100000001b3);
@@ -114,6 +124,7 @@ const APP_HELP: &str = "Options:
   --install --system   … for everyone (run with sudo)
   --uninstall          Remove it from the applications (--purge also removes its data)
   --where              Where it keeps its data, cache and files
+  --background         Start without a window (in the tray), as at login
   --version            Its version
   --help               This
 Each also as --phpxe-<option> (a console app's own options are its own: it takes only those).";
@@ -128,7 +139,7 @@ const CONSOLE_HELP: &str = "Options of the file itself (everything else goes to 
 /// The launcher's own options: `--phpxe-<name>` always, `--<name>` too for window apps (a console app's arguments
 /// are all its own). Returns the option names found and the arguments left for the app.
 pub fn split_options(args: &[String], console: bool) -> (Vec<String>, Vec<String>) {
-    const NAMES: &[&str] = &["install", "system", "uninstall", "purge", "where", "version", "help"];
+    const NAMES: &[&str] = &["install", "system", "uninstall", "purge", "where", "version", "help", "background"];
     let mut ours = Vec::new();
     let mut rest = Vec::new();
     for a in args {
@@ -183,16 +194,18 @@ pub fn app_main(p: Payload, args: Vec<String>) -> Result<()> {
     if m.is_console() {
         match console::run(&m, &places, &php, &args, false)? {}
     }
-    window_app(m, &p, dir, places, php, args)
+    window_app(m, &p, dir, places, php, args, has("background"))
 }
 
 #[cfg(feature = "gui")]
-fn window_app(m: Manifest, p: &Payload, dir: PathBuf, places: Places, php: Php, args: Vec<String>) -> Result<()> {
-    install::maybe_offer(&m, &p.file, &places, &php);
-    launch(Launch { manifest: m, app_dir: dir.join("app"), php, dev: false, args, hash: p.hash[..16].to_string(), on_start: None })
+fn window_app(m: Manifest, p: &Payload, dir: PathBuf, places: Places, php: Php, args: Vec<String>, background: bool) -> Result<()> {
+    if !background {
+        install::maybe_offer(&m, &p.file, &places, &php);
+    }
+    launch(Launch { manifest: m, app_dir: dir.join("app"), php, dev: false, args, hash: p.hash[..16].to_string(), background, on_start: None })
 }
 
 #[cfg(not(feature = "gui"))]
-fn window_app(m: Manifest, _: &Payload, _: PathBuf, _: Places, _: Php, _: Vec<String>) -> Result<()> {
+fn window_app(m: Manifest, _: &Payload, _: PathBuf, _: Places, _: Php, _: Vec<String>, _: bool) -> Result<()> {
     bail!("{} is a window app, but this file was built with the console launcher (it has no windows)", m.name)
 }

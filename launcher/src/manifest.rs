@@ -52,6 +52,29 @@ pub struct Manifest {
     pub dev: DevConfig,
     #[serde(default)]
     pub install: InstallConfig,
+    /// Running without a window: a tray icon, staying on when its windows close, starting at login.
+    #[serde(default)]
+    pub background: BackgroundConfig,
+    /// URL prefixes other programs of this OS user may call (e.g. ["/v1/"]): the launcher advertises the address and a
+    /// secret in $XDG_RUNTIME_DIR/phpxe-desktop/services/<id>.json (readable by this user only) and the router lets
+    /// requests that carry it through to the entry. The app decides what each caller may do.
+    #[serde(default)]
+    pub local_api: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BackgroundConfig {
+    /// An icon in the system tray (Open, Quit). Shown where the desktop has a tray (StatusNotifier); elsewhere the
+    /// app behaves as if there were none.
+    #[serde(default)]
+    pub tray: bool,
+    /// Closing its windows leaves it running (default: when it has a tray). Without a tray the window minimises.
+    #[serde(default)]
+    pub keep_running: Option<bool>,
+    /// Starts at login (in the background) once installed; people can switch it (`app.autostart`).
+    #[serde(default)]
+    pub autostart: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -203,6 +226,11 @@ impl Default for BuildConfig {
 }
 
 impl Manifest {
+    /// Closing every window leaves the app running.
+    pub fn keeps_running(&self) -> bool {
+        self.background.keep_running.unwrap_or(self.background.tray)
+    }
+
     pub fn load(dir: &Path) -> Result<Manifest> {
         let path = dir.join(FILE);
         let text = std::fs::read_to_string(&path).with_context(|| format!("no {} in {}", FILE, dir.display()))?;
@@ -227,6 +255,14 @@ impl Manifest {
         }
         if !matches!(self.kind.as_str(), "window" | "console") {
             bail!("\"kind\" is \"window\" or \"console\"");
+        }
+        for p in &self.local_api {
+            if !p.starts_with('/') || p == "/" || p.contains("..") || p.contains('?') {
+                bail!("\"localApi\" paths are prefixes like \"/v1/\" (not \"/\": the app's own pages stay its own)");
+            }
+        }
+        if self.kind == "console" && (self.background.tray || self.background.autostart || !self.local_api.is_empty()) {
+            bail!("a console app has no \"background\" or \"localApi\" (they need the app's server)");
         }
         if !matches!(self.build.mode.as_str(), "bundled" | "system" | "script") {
             bail!("\"build.mode\" is \"bundled\", \"system\" or \"script\"");
