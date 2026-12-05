@@ -27,9 +27,13 @@ jobs:
           have=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           [ "$want" = "$have" ] || { echo "Cargo.toml says $have, the tag $want"; exit 1; }
           cargo build --release
+          # The console launcher (no GTK/WebKit), put in front of console apps by `build`.
+          cargo build --release --no-default-features --target-dir target/console
           mkdir -p ../out
-          cp target/release/phpxe-desktop "../out/phpxe-desktop-linux-$(uname -m)"
-          (cd ../out && sha256sum phpxe-desktop-linux-* > "phpxe-desktop-linux-$(uname -m).sha256")
+          a=$(uname -m)
+          cp target/release/phpxe-desktop "../out/phpxe-desktop-linux-$a"
+          cp target/console/release/phpxe-desktop "../out/phpxe-desktop-console-linux-$a"
+          (cd ../out && sha256sum "phpxe-desktop-linux-$a" > "phpxe-desktop-linux-$a.sha256" && sha256sum "phpxe-desktop-console-linux-$a" > "phpxe-desktop-console-linux-$a.sha256")
       - uses: actions/upload-artifact@v4
         with:
           name: launcher-${{ matrix.os }}

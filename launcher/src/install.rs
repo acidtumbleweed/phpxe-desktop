@@ -20,6 +20,16 @@ pub struct Installed {
     pub system: bool,
     /// Everything the install added, removed again on uninstall.
     pub files: Vec<PathBuf>,
+    /// "window" or "console" (a command only: no menu entry, icon or file types).
+    #[serde(default = "window_kind")]
+    pub kind: String,
+    /// The command in ~/.local/bin (or /usr/local/bin).
+    #[serde(default)]
+    pub command: String,
+}
+
+fn window_kind() -> String {
+    "window".into()
 }
 
 struct Places2 {
@@ -66,7 +76,7 @@ fn is_root() -> bool {
 
 pub fn install(m: &Manifest, file: &Path, app: &Places, php: &Php, system: bool) -> Result<PathBuf> {
     if system && !is_root() {
-        bail!("installing for everyone needs root: sudo {} --install --system", file.display());
+        bail!("installing for everyone needs root: sudo {} {}", file.display(), if m.is_console() { "--phpxe-install --phpxe-system" } else { "--install --system" });
     }
     let p = places(m, system);
     let mut files = Vec::new();
@@ -94,6 +104,18 @@ pub fn install(m: &Manifest, file: &Path, app: &Places, php: &Php, system: bool)
     }
     std::os::unix::fs::symlink(&target, &link)?;
     files.push(link.clone());
+
+    if m.is_console() {
+        let record = Installed { id: m.id.clone(), version: m.version.clone(), file: target.clone(), system, files, kind: m.kind.clone(), command: command.clone() };
+        fs::write(p.base.join("installed.json"), serde_json::to_string_pretty(&record)?)?;
+        if let Some(script) = &m.install.after_install {
+            hook(m, app, php, script, "after install");
+        }
+        if !system && !path_has(&p.bin) {
+            eprintln!("Note: {} isn't on your PATH, so the command `{command}` only works by its full path.", p.bin.display());
+        }
+        return Ok(target);
+    }
 
     // The icon.
     let mut icon_name = None;
@@ -162,7 +184,7 @@ pub fn install(m: &Manifest, file: &Path, app: &Places, php: &Php, system: bool)
     files.push(desktop);
 
     refresh(&p);
-    let record = Installed { id: m.id.clone(), version: m.version.clone(), file: target.clone(), system, files };
+    let record = Installed { id: m.id.clone(), version: m.version.clone(), file: target.clone(), system, files, kind: m.kind.clone(), command: command.clone() };
     fs::write(p.base.join("installed.json"), serde_json::to_string_pretty(&record)?)?;
 
     if let Some(script) = &m.install.after_install {
@@ -184,7 +206,7 @@ pub fn uninstall(m: &Manifest, app: &Places, php: Option<&Php>, purge: bool) -> 
         bail!("{} isn't installed", m.name);
     };
     if rec.system && !is_root() {
-        bail!("it's installed for everyone: sudo {} --uninstall", rec.file.display());
+        bail!("it's installed for everyone: sudo {} {}", rec.file.display(), if m.is_console() { "--phpxe-uninstall" } else { "--uninstall" });
     }
     if let (Some(script), Some(php)) = (&m.install.before_uninstall, php) {
         hook(m, app, php, script, "before uninstall");
@@ -198,7 +220,8 @@ pub fn uninstall(m: &Manifest, app: &Places, php: Option<&Php>, purge: bool) -> 
     if purge {
         remove_data(app);
     }
-    println!("{} is uninstalled{}.", m.name, if purge { ", with its data" } else { " (its data stays; --purge removes it)" });
+    let purge_flag = if m.is_console() { "--phpxe-purge" } else { "--purge" };
+    println!("{} is uninstalled{}.", m.name, if purge { ", with its data".to_string() } else { format!(" (its data stays; {purge_flag} removes it)") });
     Ok(())
 }
 
@@ -208,6 +231,7 @@ fn remove_data(app: &Places) {
 }
 
 /// The first run of a file that isn't installed: offer it once (install.prompt).
+#[cfg(feature = "gui")]
 pub fn maybe_offer(m: &Manifest, file: &Path, app: &Places, php: &Php) {
     if !m.install.prompt || installed(m).is_some() {
         return;
@@ -227,11 +251,13 @@ pub fn maybe_offer(m: &Manifest, file: &Path, app: &Places, php: &Php) {
     }
 }
 
+#[cfg(feature = "gui")]
 const DIALOG_FLAG: &str = "--phpxe-dialog";
 
 /// A message box (yes/no when `question`) shown by a child process of this same program. rfd's GTK dialogs run on
 /// a GTK thread of their own that then keeps GTK's main context, so one shown before the window's event loop starts
 /// made tao fail ("Failed to acquire ownership of main context"): the app crashed right after the install offer.
+#[cfg(feature = "gui")]
 pub fn ask(title: &str, text: &str, question: bool) -> bool {
     let Ok(exe) = std::env::current_exe() else { return false };
     Command::new(exe)
@@ -246,6 +272,12 @@ pub fn ask(title: &str, text: &str, question: bool) -> bool {
 }
 
 /// The child side of `ask`: Some(exit code) when this run is one (0 = yes / ok).
+#[cfg(not(feature = "gui"))]
+pub fn dialog_child(_: &[String]) -> Option<i32> {
+    None
+}
+
+#[cfg(feature = "gui")]
 pub fn dialog_child(args: &[String]) -> Option<i32> {
     let [flag, kind, title, text] = args else { return None };
     if flag != DIALOG_FLAG {

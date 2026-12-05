@@ -5,24 +5,30 @@ edition = "2024"
 
 [dependencies]
 anyhow = "1.0.105"
-arboard = "3.7.0"
+arboard = { version = "3.7.0", optional = true }
 dirs = "7.0.0"
 ed25519-dalek = "2"
 # The same GTK tao draws its windows with: file dialogs run on its thread (rfd's own GTK thread deadlocks there).
-gtk = "0.19"
+gtk = { version = "0.19", optional = true }
 hex = "0.4.3"
 libc = "0.2.191"
-notify-rust = "4.19.0"
-open = "5.4.5"
+notify-rust = { version = "4.19.0", optional = true }
+open = { version = "5.4.5", optional = true }
 percent-encoding = "2.3.2"
 png = "0.18.1"
-rfd = { version = "0.18.0", default-features = false, features = ["gtk3"] }
+rfd = { version = "0.18.0", default-features = false, features = ["gtk3"], optional = true }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 sha2 = "0.11.3"
-tao = "0.38.0"
-wry = { version = "0.58.2", features = ["devtools"] }
+tao = { version = "0.38.0", optional = true }
+wry = { version = "0.58.2", features = ["devtools"], optional = true }
 zip = "9.9.0"
+
+[features]
+# Windows (tao + wry + GTK). Without it (--no-default-features) = the console launcher: no GTK/WebKit, for console
+# apps (manifest "kind": "console"); `build` puts it in front of their payload.
+default = ["gui"]
+gui = ["dep:arboard", "dep:gtk", "dep:notify-rust", "dep:open", "dep:rfd", "dep:tao", "dep:wry"]
 
 [profile.release]
 opt-level = "s"

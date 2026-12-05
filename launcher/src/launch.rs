@@ -1,15 +1,20 @@
 //! Starting an app: a built single file (its payload unpacked into the cache) or a folder while developing.
 
+#[cfg(feature = "gui")]
 use crate::app::{self, UserEvent};
 use crate::manifest::{self, Manifest, Places};
 use crate::payload::{self, Payload};
 use crate::runtime::{self, Php};
-use crate::{install, server};
+use crate::{console, install};
+#[cfg(feature = "gui")]
+use crate::server;
 use anyhow::{Context, Result, bail};
 use std::io::Read;
 use std::path::{Path, PathBuf};
+#[cfg(feature = "gui")]
 use tao::event_loop::EventLoopProxy;
 
+#[cfg(feature = "gui")]
 pub struct Launch {
     pub manifest: Manifest,
     pub app_dir: PathBuf,
@@ -22,6 +27,7 @@ pub struct Launch {
 }
 
 /// Runs the app until its last window closes. Never returns on success.
+#[cfg(feature = "gui")]
 pub fn launch(l: Launch) -> Result<()> {
     let m = l.manifest;
     let mut places = Places::for_app(&m, l.app_dir);
@@ -57,6 +63,7 @@ pub fn launch(l: Launch) -> Result<()> {
     })
 }
 
+#[cfg(feature = "gui")]
 /// The app's control socket: short (a socket path has a ~100 byte limit) and private: in $XDG_RUNTIME_DIR, else a
 /// folder of this user's own in /tmp. The same for every run of the app, so a second start finds the first.
 pub fn control_path(id: &str, dev: bool) -> Result<PathBuf> {
@@ -108,24 +115,50 @@ const APP_HELP: &str = "Options:
   --uninstall          Remove it from the applications (--purge also removes its data)
   --where              Where it keeps its data, cache and files
   --version            Its version
-  --help               This";
+  --help               This
+Each also as --phpxe-<option> (a console app's own options are its own: it takes only those).";
+
+const CONSOLE_HELP: &str = "Options of the file itself (everything else goes to the app):
+  --phpxe-install            Add the command to this computer (just for you; --phpxe-system: for everyone)
+  --phpxe-uninstall          Remove it (--phpxe-purge also removes its data)
+  --phpxe-where              Where it keeps its data, cache and files
+  --phpxe-version            Its version
+  --phpxe-help               This";
+
+/// The launcher's own options: `--phpxe-<name>` always, `--<name>` too for window apps (a console app's arguments
+/// are all its own). Returns the option names found and the arguments left for the app.
+pub fn split_options(args: &[String], console: bool) -> (Vec<String>, Vec<String>) {
+    const NAMES: &[&str] = &["install", "system", "uninstall", "purge", "where", "version", "help"];
+    let mut ours = Vec::new();
+    let mut rest = Vec::new();
+    for a in args {
+        let name = a.strip_prefix("--phpxe-").or_else(|| if console { None } else { a.strip_prefix("--") });
+        match name {
+            Some(n) if NAMES.contains(&n) => ours.push(n.to_string()),
+            _ => rest.push(a.clone()),
+        }
+    }
+    (ours, rest)
+}
 
 /// A built file was started.
 pub fn app_main(p: Payload, args: Vec<String>) -> Result<()> {
-    let has = |f: &str| args.iter().any(|a| a == f);
     let (m, dir) = unpack(&p)?;
-    if has("--help") {
-        println!("{} {}\n{}\n\n{APP_HELP}", m.name, m.version, m.description);
+    let (ours, args) = split_options(&args, m.is_console());
+    let has = |f: &str| ours.iter().any(|a| a == f);
+    if has("help") {
+        let help = if m.is_console() { CONSOLE_HELP } else { APP_HELP };
+        println!("{} {}\n{}\n\n{help}", m.name, m.version, m.description);
         return Ok(());
     }
-    if has("--version") {
+    if has("version") {
         println!("{} {}", m.name, m.version);
         return Ok(());
     }
     let mut places = Places::for_app(&m, dir.join("app"));
     places.hash = p.hash[..16].to_string();
     places.packed();
-    if has("--where") {
+    if has("where") {
         println!("data:  {}\ncache: {}\napp:   {}", places.data.display(), places.cache.display(), places.code.display());
         if let Some(i) = install::installed(&m) {
             println!("installed: {} ({})", i.file.display(), if i.system { "for everyone" } else { "for you" });
@@ -133,16 +166,33 @@ pub fn app_main(p: Payload, args: Vec<String>) -> Result<()> {
         return Ok(());
     }
     let php = php_for(&m, &dir);
-    if has("--uninstall") {
-        return install::uninstall(&m, &places, php.ok().as_ref(), has("--purge"));
+    if has("uninstall") {
+        return install::uninstall(&m, &places, php.ok().as_ref(), has("purge"));
     }
-    if has("--install") {
+    if has("install") {
         let php = php?;
-        let to = install::install(&m, &p.file, &places, &php, has("--system"))?;
-        println!("{} is installed: {} (and in the applications menu)", m.name, to.display());
+        let to = install::install(&m, &p.file, &places, &php, has("system"))?;
+        if m.is_console() {
+            println!("{} is installed: {} (the command `{}`)", m.name, to.display(), m.command());
+        } else {
+            println!("{} is installed: {} (and in the applications menu)", m.name, to.display());
+        }
         return Ok(());
     }
     let php = php?;
+    if m.is_console() {
+        match console::run(&m, &places, &php, &args, false)? {}
+    }
+    window_app(m, &p, dir, places, php, args)
+}
+
+#[cfg(feature = "gui")]
+fn window_app(m: Manifest, p: &Payload, dir: PathBuf, places: Places, php: Php, args: Vec<String>) -> Result<()> {
     install::maybe_offer(&m, &p.file, &places, &php);
     launch(Launch { manifest: m, app_dir: dir.join("app"), php, dev: false, args, hash: p.hash[..16].to_string(), on_start: None })
+}
+
+#[cfg(not(feature = "gui"))]
+fn window_app(m: Manifest, _: &Payload, _: PathBuf, _: Places, _: Php, _: Vec<String>) -> Result<()> {
+    bail!("{} is a window app, but this file was built with the console launcher (it has no windows)", m.name)
 }

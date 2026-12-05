@@ -1,8 +1,13 @@
 //! phpxe-desktop: one executable that is both the developer's tool (new, run, build, runtime…) and, with an app
 //! appended to it, that app.
 
+// The console launcher (no `gui` feature) leaves the server and windows unused.
+#![cfg_attr(not(feature = "gui"), allow(dead_code, unused_variables))]
+
+#[cfg(feature = "gui")]
 mod app;
 mod cli;
+mod console;
 mod install;
 mod launch;
 mod manifest;
@@ -27,7 +32,8 @@ fn main() {
             let r = launch::app_main(p, args.clone());
             if let Err(e) = &r {
                 // Started from the menu there's no terminal: say it in a window too.
-                if !args.iter().any(|a| a.starts_with("--")) {
+                #[cfg(feature = "gui")]
+                if !args.iter().any(|a| a.starts_with("--")) && std::env::var_os("PHPXE_NO_DIALOG").is_none() {
                     let _ = rfd::MessageDialog::new()
                         .set_title("This app can't start")
                         .set_description(format!("{e:#}"))

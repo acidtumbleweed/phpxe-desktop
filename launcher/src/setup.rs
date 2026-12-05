@@ -280,6 +280,16 @@ pub fn offer() -> bool {
         }
         return true;
     }
+    offer_dialog(&exe, &question)
+}
+
+#[cfg(not(feature = "gui"))]
+fn offer_dialog(_: &Path, _: &str) -> bool {
+    false
+}
+
+#[cfg(feature = "gui")]
+fn offer_dialog(exe: &Path, question: &str) -> bool {
     if std::env::var_os("DISPLAY").is_none() && std::env::var_os("WAYLAND_DISPLAY").is_none() {
         return false;
     }
@@ -289,7 +299,7 @@ pub fn offer() -> bool {
         .set_buttons(rfd::MessageButtons::YesNo)
         .show();
     if matches!(yes, rfd::MessageDialogResult::Yes) {
-        let (level, text) = match install(&exe, false) {
+        let (level, text) = match install(exe, false) {
             Ok(dest) => (rfd::MessageLevel::Info, format!("Installed: {}\n\nOpen a terminal and type `{NAME} doctor` to start.", dest.display())),
             Err(e) => (rfd::MessageLevel::Error, format!("It couldn't be installed: {e:#}")),
         };

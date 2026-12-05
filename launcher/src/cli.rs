@@ -1,30 +1,39 @@
 //! The developer's commands: phpxe-desktop new | run | build | runtime | doctor | setup | update.
 
-use crate::launch::{self, Launch};
+#[cfg(feature = "gui")]
+use crate::launch::Launch;
+use crate::launch;
 use crate::manifest::{self, Manifest};
 use crate::package::{self, BuildOptions};
 use crate::runtime::{self, SystemRuntime};
-use crate::{app::UserEvent, pack, payload, setup, sign, version};
+#[cfg(feature = "gui")]
+use crate::app::UserEvent;
+use crate::{pack, payload, setup, sign, version};
 use anyhow::{Context, Result, bail};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+#[cfg(feature = "gui")]
 use std::time::{Duration, SystemTime};
+#[cfg(feature = "gui")]
 use tao::event_loop::EventLoopProxy;
 
 pub const HELP: &str = "phpxe-desktop: desktop apps built with phpxe
 
 Making an app
-  phpxe-desktop new <folder> [--template hello|todo] [--name \"My App\"] [--id com.example.myapp]
+  phpxe-desktop new <folder> [--template hello|todo|console] [--name \"My App\"] [--id com.example.myapp]
                               A new app in <folder> (. = here), ready to run: composer install
                               runs too unless --no-install. Templates: hello (a page and an
-                              about page), todo (the guide's to-do list: SQLite, forms, dialogs)
-  phpxe-desktop run [folder]  Run it while you work on it: reloads when files change,
-                              F12 opens the inspector
-  phpxe-desktop build [folder] [--mode bundled|system] [--runtime <php>] [-o <file>]
+                              about page), todo (the guide's to-do list: SQLite, forms, dialogs),
+                              console (a command-line app: plain PHP, no windows)
+  phpxe-desktop run [folder] [-- <app arguments>]
+                              Run it while you work on it: reloads when files change,
+                              F12 opens the inspector; a console app runs in this terminal
+  phpxe-desktop build [folder] [--mode bundled|system|script] [--runtime <php>] [-o <file>]
                     [--protect none|strip|pack] [--sign [<key file>|env]]
-                              The whole app as one executable file (dist/<name>); --protect
+                              The whole app as one executable file (dist/<name>); script = a
+                              console app as one PHP file run by the computer's php; --protect
                               strips the PHP or packs it into a phar, --sign writes <file>.sig
                               (no key given: env PHPXE_SIGNING_KEY, else your key file)
   phpxe-desktop inspect <file>  What a built file holds
@@ -75,7 +84,9 @@ pub fn main(args: Vec<String>) -> Result<()> {
         ["help" | "--help" | "-h", ..] => println!("{HELP}"),
         ["setup", rest @ ..] => setup::setup(rest)?,
         ["update", rest @ ..] => setup::update(rest)?,
-        ["version" | "--version" | "-V", ..] => println!("phpxe-desktop {}", env!("CARGO_PKG_VERSION")),
+        ["version" | "--version" | "-V", ..] => {
+            println!("phpxe-desktop {}{}", env!("CARGO_PKG_VERSION"), if cfg!(feature = "gui") { "" } else { " (console launcher: no windows)" })
+        }
         ["new", rest @ ..] => new(rest)?,
         ["run", rest @ ..] => run(rest)?,
         ["build", rest @ ..] => build(rest)?,
@@ -187,7 +198,22 @@ const TODO: Template = Template {
     slug: "todo",
 };
 
-const TEMPLATES: &[(&str, &Template)] = &[("hello", &HELLO), ("todo", &TODO)];
+const CONSOLE: Template = Template {
+    files: &[
+        ("phpxe-desktop.json", include_str!("../../examples/console/phpxe-desktop.json")),
+        ("composer.json", include_str!("../../examples/console/composer.json")),
+        (".gitignore", include_str!("../../examples/console/.gitignore")),
+        ("README.md", include_str!("../../examples/console/README.md")),
+        ("bin/notes.php", include_str!("../../examples/console/bin/notes.php")),
+        ("src/Notes.php", include_str!("../../examples/console/src/Notes.php")),
+    ],
+    icon: include_bytes!("../../examples/console/icon.png"),
+    name: "Notes",
+    id: "com.example.notes",
+    slug: "notes",
+};
+
+const TEMPLATES: &[(&str, &Template)] = &[("hello", &HELLO), ("todo", &TODO), ("console", &CONSOLE)];
 
 /// A template file with the new app's name, id and slug in place of the template's.
 fn personalise(t: &Template, path: &str, text: &str, name: &str, id: &str, slug: &str) -> Result<String> {
@@ -211,7 +237,9 @@ fn personalise(t: &Template, path: &str, text: &str, name: &str, id: &str, slug:
             .replace(&format!("title=\"{n}\""), &format!("title=\"{}\"", html(name)))
             .replace(&format!("<h1>{n}</h1>"), &format!("<h1>{}</h1>", html(name)))
             .replace(&format!("About {n}"), &format!("About {}", html(name)))
-            .replace(&format!("dist/{}", t.slug), &format!("dist/{slug}")),
+            .replace(&format!("dist/{}", t.slug), &format!("dist/{slug}"))
+            .replace(&format!("\"command\": \"{}\"", t.slug), &format!("\"command\": \"{slug}\""))
+            .replace(&format!("the `{}` command", t.slug), &format!("the `{slug}` command")),
     })
 }
 
@@ -286,6 +314,11 @@ fn html(s: &str) -> String {
 // region run
 
 fn run(args: &[&str]) -> Result<()> {
+    // Everything after "--" goes to the app as it is (a console app's own options).
+    let (args, passed): (&[&str], Vec<String>) = match args.iter().position(|a| *a == "--") {
+        Some(i) => (&args[..i], args[i + 1..].iter().map(|s| s.to_string()).collect()),
+        None => (args, Vec::new()),
+    };
     let (pos, opts) = parse(args, &[])?;
     let dir = app_dir(&pos)?;
     let m = Manifest::load(&dir)?;
@@ -299,7 +332,21 @@ fn run(args: &[&str]) -> Result<()> {
     };
     // Its build step first, so the first page is current.
     run_dev_commands(&m, &dir);
-    let app_args: Vec<String> = pos.iter().skip(1).map(|s| s.to_string()).collect();
+    let app_args: Vec<String> = pos.iter().skip(1).map(|s| s.to_string()).chain(passed.iter().cloned()).collect();
+    if m.is_console() {
+        let places = manifest::Places::for_app(&m, fs::canonicalize(&dir)?);
+        match crate::console::run(&m, &places, &php, &app_args, true)? {}
+    }
+    run_window(m, dir, php, app_args)
+}
+
+#[cfg(not(feature = "gui"))]
+fn run_window(m: Manifest, _: PathBuf, _: runtime::Php, _: Vec<String>) -> Result<()> {
+    bail!("{} is a window app: run it with the full phpxe-desktop (this is the console launcher)", m.name)
+}
+
+#[cfg(feature = "gui")]
+fn run_window(m: Manifest, dir: PathBuf, php: runtime::Php, app_args: Vec<String>) -> Result<()> {
     let (m2, dir2) = (m.clone(), dir.clone());
     launch::launch(Launch {
         manifest: m,
@@ -331,8 +378,10 @@ fn run_dev_commands(m: &Manifest, dir: &Path) -> bool {
 }
 
 /// Folders never watched by default: dependencies and what the app writes or builds.
+#[cfg(feature = "gui")]
 const WATCH_IGNORED: &[&str] = &[".git/", "vendor/", "node_modules/", "dist/", "build/", "storage/", "*.sqlite", "*.sqlite-*", "*.db", "*.log", ".phpxe-desktop/"];
 
+#[cfg(feature = "gui")]
 fn watch(m: Manifest, dir: PathBuf, proxy: EventLoopProxy<UserEvent>) {
     std::thread::spawn(move || {
         let mut ignore: Vec<String> = WATCH_IGNORED.iter().map(|s| s.to_string()).collect();
@@ -401,8 +450,11 @@ fn build(args: &[&str]) -> Result<()> {
         let sig = sign::sign(&built.file, &key, &endorsed)?;
         eprintln!("Signed: {} (public key {}{})", sig.display(), sign::public_of(&key), endorsed_note(&endorsed));
     }
+    let m = Manifest::load(&dir)?;
+    let install = if m.is_console() { "--phpxe-install" } else { "--install" };
+    let php = if built.mode == "script" { "runs with this computer's php".to_string() } else { php };
     println!(
-        "Built {} ({:.1} MB, {} files, {}).\n\nRun it:      {}\nInstall it:  {} --install",
+        "Built {} ({:.1} MB, {} files, {}).\n\nRun it:      {}\nInstall it:  {} {install}",
         built.file.display(),
         built.size as f64 / 1_048_576.0,
         built.files,
@@ -410,11 +462,12 @@ fn build(args: &[&str]) -> Result<()> {
         built.file.display(),
         built.file.display()
     );
-    if built.mode == "system" {
-        println!("\nIt needs phpxe-desktop's runtime config wherever it runs (or php on the PATH) with PHP {}.", {
-            let m = Manifest::load(&dir)?;
-            if m.php.version.is_empty() { "of any version".to_string() } else { m.php.version }
-        });
+    if built.mode != "bundled" {
+        println!(
+            "\nIt needs {} wherever it runs, with PHP {}.",
+            if built.mode == "script" { "php on the PATH" } else { "phpxe-desktop's runtime config (or php on the PATH)" },
+            if m.php.version.is_empty() { "of any version".to_string() } else { m.php.version.clone() }
+        );
     }
     Ok(())
 }
@@ -709,6 +762,7 @@ fn doctor(args: &[&str]) -> Result<()> {
     println!("{}WebKitGTK 4.1{}", ok(webkit), if webkit { "" } else { ": sudo apt install libwebkit2gtk-4.1-0" });
     let display = std::env::var("DISPLAY").is_ok() || std::env::var("WAYLAND_DISPLAY").is_ok();
     println!("{}a display{}", ok(display), if display { "" } else { " (no DISPLAY or WAYLAND_DISPLAY: windows can't open here)" });
+    #[cfg(feature = "gui")]
     match notify_rust::get_server_information() {
         Ok(i) => println!("{}notifications ({} {})", ok(true), i.name, i.version),
         Err(e) => println!("{}notifications: no notification service answers ({e}); apps' notifications won't show", ok(false)),

@@ -35,8 +35,14 @@ pub struct Built {
 pub fn build(dir: &Path, opts: &BuildOptions) -> Result<Built> {
     let m = Manifest::load(dir)?;
     let mode = opts.mode.clone().unwrap_or_else(|| m.build.mode.clone());
-    if !matches!(mode.as_str(), "bundled" | "system") {
-        bail!("--mode is bundled or system");
+    if !matches!(mode.as_str(), "bundled" | "system" | "script") {
+        bail!("--mode is bundled, system or script");
+    }
+    if mode == "script" && !m.is_console() {
+        bail!("--mode script is for console apps (\"kind\": \"console\")");
+    }
+    if !m.is_console() && !cfg!(feature = "gui") {
+        bail!("{} is a window app: build it with the full phpxe-desktop (this is the console launcher)", m.name);
     }
     let protect = opts.protect.clone().or(m.build.protect.clone()).unwrap_or_else(|| "none".into());
     if !PROTECT.contains(&protect.as_str()) {
@@ -105,23 +111,76 @@ pub fn build(dir: &Path, opts: &BuildOptions) -> Result<Built> {
     let mut zip_bytes = Cursor::new(Vec::new());
     {
         let mut z = zip::ZipWriter::new(&mut zip_bytes);
+        // A script's zip is read by its PHP bootstrap without the zip extension: stored, not deflated.
+        let stored = mode == "script";
         for f in files {
             let rel = f.strip_prefix(&src_dir)?.to_string_lossy().replace('\\', "/");
-            add_file(&mut z, &f, &format!("app/{rel}"))?;
+            add_file(&mut z, &f, &format!("app/{rel}"), stored)?;
         }
         if let Some((rt_dir, _, _)) = &rt {
             let mut files = Vec::new();
             walk(rt_dir, rt_dir, &[], &mut files)?;
             for f in files {
                 let rel = f.strip_prefix(rt_dir)?.to_string_lossy().replace('\\', "/");
-                add_file(&mut z, &f, &format!("runtime/{rel}"))?;
+                add_file(&mut z, &f, &format!("runtime/{rel}"), false)?;
             }
         }
         z.finish()?;
     }
-    let launcher = payload::launcher_bytes(&std::env::current_exe()?)?;
+    let launcher = if mode == "script" {
+        SCRIPT_PHP.as_bytes().to_vec()
+    } else if m.is_console() && cfg!(feature = "gui") {
+        console_launcher()?
+    } else {
+        payload::launcher_bytes(&std::env::current_exe()?)?
+    };
     payload::write(&out, &launcher, zip_bytes.get_ref())?;
     Ok(Built { size: fs::metadata(&out)?.len(), file: out, files: count, runtime: rt.map(|(_, i, _)| i), mode, protect })
+}
+
+/// The front of a script build (build.mode "script"): PHP that unpacks and runs the zip after it.
+const SCRIPT_PHP: &str = include_str!("../assets/script.php");
+
+/// The asset name of the console launcher in a phpxe-desktop release.
+pub fn console_asset() -> String {
+    format!("phpxe-desktop-console-linux-{}", std::env::consts::ARCH)
+}
+
+/// The launcher a console app gets (no GTK/WebKit: it runs where no desktop is installed): this program when it is
+/// one, else $PHPXE_CONSOLE_LAUNCHER, else the one of this same version from phpxe-desktop's release (downloaded once,
+/// checked against its .sha256, kept in ~/.cache/phpxe-desktop/launchers/). It must say it's this version.
+fn console_launcher() -> Result<Vec<u8>> {
+    let version = env!("CARGO_PKG_VERSION");
+    let path = match std::env::var_os("PHPXE_CONSOLE_LAUNCHER") {
+        Some(p) => PathBuf::from(p),
+        None => {
+            let cache = dirs::cache_dir().unwrap_or_else(|| PathBuf::from("/tmp")).join("phpxe-desktop/launchers");
+            let path = cache.join(format!("{}-{version}", console_asset()));
+            if !path.is_file() {
+                let tmp = TempDir::new("console")?;
+                eprintln!("Downloading {} (phpxe-desktop v{version}'s console launcher)", console_asset());
+                let tag = format!("v{version}");
+                let file = crate::setup::download(Some(&tag), &console_asset(), &tmp.0)
+                    .context("console apps need phpxe-desktop's console launcher (or set PHPXE_CONSOLE_LAUNCHER to one)")?;
+                crate::setup::verify(Some(&tag), &file)?;
+                fs::create_dir_all(&cache)?;
+                let part = cache.join(format!(".{}.partial", std::process::id()));
+                fs::copy(&file, &part)?;
+                fs::rename(&part, &path)?;
+            }
+            path
+        }
+    };
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o755));
+    }
+    let out = Command::new(&path).arg("version").output().with_context(|| format!("can't run the console launcher {}", path.display()))?;
+    let said = String::from_utf8_lossy(&out.stdout);
+    if !said.starts_with(&format!("phpxe-desktop {version} (console")) {
+        bail!("{} isn't phpxe-desktop {version}'s console launcher (it says: {})", path.display(), said.trim());
+    }
+    payload::launcher_bytes(&path)
 }
 
 /// The ways a build can carry the app's code (manifest build.protect, --protect).
@@ -193,11 +252,11 @@ fn resolve(dir: &Path, p: &str) -> String {
     if p.starts_with('/') || p.starts_with("~") || !dir.join(p).exists() { p.to_string() } else { dir.join(p).to_string_lossy().to_string() }
 }
 
-fn add_file<W: Write + io::Seek>(z: &mut zip::ZipWriter<W>, path: &Path, name: &str) -> Result<()> {
+fn add_file<W: Write + io::Seek>(z: &mut zip::ZipWriter<W>, path: &Path, name: &str, stored: bool) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let meta = fs::metadata(path)?;
     let opts = SimpleFileOptions::default()
-        .compression_method(zip::CompressionMethod::Deflated)
+        .compression_method(if stored { zip::CompressionMethod::Stored } else { zip::CompressionMethod::Deflated })
         .unix_permissions(meta.permissions().mode() & 0o777)
         .large_file(meta.len() > 0xFFFF_0000);
     z.start_file(name, opts)?;

@@ -59,4 +59,11 @@ webview: WebKitGTK 4.1 on Linux) + PHP's built-in server + a PHP library (php/sr
   with xdotool + dunst, `tests/e2e/session.sh` also answers file dialogs by title and checks notifications).
   Screenshots: `xvfb-run -a -s "-screen 0 1200x800x24" bash -c 'dbus-launch --exit-with-session <app> & sleep 8;
   import -window root out.png; kill %1'`. Never `rm -rf $HOME` in tests: point HOME at a temp folder.
+- **Console apps** (`kind` console, `console.rs`): the entry `require`d by `php -r` (works inside a phar) with the
+  launcher `exec`ing into PHP (same pid: signals, tty, exit code are PHP's). Cargo feature `gui` (default) = tao, wry,
+  gtk, rfd, notify-rust, arboard, open + app.rs; `--no-default-features` = the console launcher (release asset
+  `phpxe-desktop-console-linux-<arch>`, `package::console_launcher`, env PHPXE_CONSOLE_LAUNCHER). GUI-only code is
+  `#[cfg(feature = "gui")]`; check both builds. Launcher options are `--phpxe-*` (`launch::split_options`; window
+  apps also take the bare ones). build.mode `script` = assets/script.php (its own unpack, version ranges and console
+  install, kept in step with payload.rs, version.rs and install.rs) + a stored zip + the trailer.
 - Keep the release launcher small (profile.release: opt-level s, lto, strip, panic abort); it's in every app.

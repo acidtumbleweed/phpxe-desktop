@@ -1,0 +1,19 @@
+{
+    "id": "com.example.notes",
+    "name": "Notes",
+    "kind": "console",
+    "version": "0.1.0",
+    "description": "A command-line app built with phpxe-desktop: notes kept in your data folder.",
+    "entry": "bin/notes.php",
+    "php": {
+        "version": ">=8.2",
+        "extensions": ["json"]
+    },
+    "build": {
+        "mode": "bundled",
+        "exclude": ["*.md", "tests/", "composer.lock"]
+    },
+    "install": {
+        "command": "notes"
+    }
+}

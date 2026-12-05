@@ -13,6 +13,10 @@ pub struct Manifest {
     /// Reverse-DNS id, e.g. "com.example.notes": names the data, cache and install folders.
     pub id: String,
     pub name: String,
+    /// "window" (pages in the app's windows) or "console" (a command for the terminal: the entry runs with its
+    /// arguments, stdin/stdout and exit code; no server, no windows).
+    #[serde(default = "default_kind")]
+    pub kind: String,
     #[serde(default = "default_version")]
     pub version: String,
     #[serde(default)]
@@ -105,7 +109,8 @@ pub struct WindowConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct BuildConfig {
-    /// "bundled" (PHP inside the file) or "system" (the PHP this computer has, from its runtime config).
+    /// "bundled" (PHP inside the file) or "system" (the PHP this computer has, from its runtime config); console apps
+    /// also "script" (one PHP file run by the `php` on the PATH: no launcher, no PHP inside).
     #[serde(default = "default_mode")]
     pub mode: String,
     /// Paths to leave out of the package (gitignore-like: "tests/", "*.md", "storage/**").
@@ -182,6 +187,7 @@ fn default_start() -> String { "/".into() }
 fn default_width() -> f64 { 1200.0 }
 fn default_height() -> f64 { 800.0 }
 fn default_mode() -> String { "bundled".into() }
+fn default_kind() -> String { "window".into() }
 fn yes() -> bool { true }
 
 impl Default for WindowConfig {
@@ -219,8 +225,14 @@ impl Manifest {
         if self.name.trim().is_empty() {
             bail!("\"name\" is empty");
         }
-        if !matches!(self.build.mode.as_str(), "bundled" | "system") {
-            bail!("\"build.mode\" is \"bundled\" or \"system\"");
+        if !matches!(self.kind.as_str(), "window" | "console") {
+            bail!("\"kind\" is \"window\" or \"console\"");
+        }
+        if !matches!(self.build.mode.as_str(), "bundled" | "system" | "script") {
+            bail!("\"build.mode\" is \"bundled\", \"system\" or \"script\"");
+        }
+        if self.build.mode == "script" && !self.is_console() {
+            bail!("\"build.mode\": \"script\" is for console apps (\"kind\": \"console\")");
         }
         if !self.php.version.is_empty() && !crate::version::valid(&self.php.version) {
             bail!("\"php.version\" must be a range like \">=8.2\" or \"^8.3\"");
@@ -239,6 +251,10 @@ impl Manifest {
             }
         }
         Ok(())
+    }
+
+    pub fn is_console(&self) -> bool {
+        self.kind == "console"
     }
 
     pub fn title(&self) -> String {
@@ -337,6 +353,11 @@ mod tests {
         assert!(Manifest::parse(r#"{"id": "a.b", "name": "x", "entry": "../x.php"}"#).is_err());
         assert!(Manifest::parse(r#"{"id": "a.b", "name": "x", "typo": 1}"#).is_err());
         assert!(Manifest::parse(r#"{"id": "a.b", "name": "x", "php": {"version": "eight"}}"#).is_err());
+        assert_eq!(m.kind, "window");
+        assert!(Manifest::parse(r#"{"id": "a.b", "name": "x", "kind": "tui"}"#).is_err());
+        assert!(Manifest::parse(r#"{"id": "a.b", "name": "x", "build": {"mode": "script"}}"#).is_err(), "script = console only");
+        let c = Manifest::parse(r#"{"id": "a.b", "name": "x", "kind": "console", "entry": "bin/x.php", "build": {"mode": "script"}}"#).unwrap();
+        assert!(c.is_console());
         let places = Places {
             app: "/a".into(),
             code: "/a".into(),

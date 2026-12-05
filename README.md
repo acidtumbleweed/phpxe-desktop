@@ -102,7 +102,8 @@ An app is a folder with a `phpxe-desktop.json`:
 | `id` | Reverse-DNS name. It names the data, cache and install folders and the menu entry. Keep it forever. |
 | `name`, `version`, `description` | Shown in the menu, `--help`, `--version` and `app.info`. |
 | `docroot` | The folder whose files are served as they are (default `public`). |
-| `entry` | The front controller that every other request goes to (default `public/index.php`). |
+| `kind` | `window` (default: pages in the app's windows) or `console` (a terminal command: see "Console apps"). |
+| `entry` | The front controller that every other request goes to (default `public/index.php`); for a console app, the script that runs. |
 | `start` | The first page (default `/`). |
 | `php.version` | A range: `>=8.2`, `^8.3`, `>=8.2 <8.5`, `^7.4 \|\| ^8.2`. |
 | `php.extensions` | Extensions the app needs, checked before it starts and before a build bundles a PHP. |
@@ -114,7 +115,7 @@ An app is a folder with a `phpxe-desktop.json`:
 | `mounts` | URL prefixes served from folders outside the app, such as `{"/uploads": "{data}/uploads"}`. Only files inside them are served. |
 | `folders` | Folders to create before the app starts. |
 | `singleInstance` | A second start goes to the running app (default `true`). |
-| `build.mode` | `bundled` (PHP inside the file) or `system` (this computer's PHP, from the runtime config). |
+| `build.mode` | `bundled` (PHP inside the file) or `system` (this computer's PHP, from the runtime config); console apps also `script` (one PHP file). |
 | `build.runtime` | The PHP to bundle: a runtime name, a folder, a `.tar.gz`, or a php binary. By default, the newest stored runtime that fits. |
 | `build.before` | Commands run in the app folder before packaging. |
 | `build.protect` | How the code is carried: `none` (default), `strip` or `pack`. See [Protecting the code](#protecting-the-code). |
@@ -241,6 +242,27 @@ Every `.sig` made with the new key then carries an `endorsed-by <backup key> <si
 `PHPXE_SIGNING_ENDORSEMENTS`, a repository *variable*: it isn't secret), so installs that trust the backup accept the
 new key without asking anyone. `phpxe-desktop verify <file> --public <backup key>` accepts it too. Update your listings to
 the new main key and the backup.
+
+## Console apps
+
+`"kind": "console"` makes a command for the terminal instead of a window app (`phpxe-desktop new <folder> --template
+console`). Its `entry` runs with the command's arguments (`$argv[0]` = the command), the terminal's stdin/stdout and
+its exit code: no server, no windows, no `Desktop` bridge (`PHPXE_CONSOLE=1`; `PHPXE_DATA`, `PHPXE_CACHE` and the
+manifest's `env`, `folders` and `mounts` work as usual). `phpxe-desktop run [folder] -- <arguments>` runs it here.
+
+- **bundled / system**: `build` puts the *console launcher* in front of it: phpxe-desktop built without its window
+  parts (`cargo build --no-default-features`, about 2 MB, needs only libc: no GTK or WebKit, so it runs on servers).
+  Releases carry it as `phpxe-desktop-console-linux-<arch>`; `build` downloads the one of its own version (checked
+  against its .sha256, kept in ~/.cache/phpxe-desktop/launchers), or uses `$PHPXE_CONSOLE_LAUNCHER`, or itself when it
+  is one. Protect, sign and verify work the same.
+- **script**: one PHP file (`#!/usr/bin/env php`, then the app as a zip of stored entries, then the usual trailer)
+  run by the computer's own `php` (8.0+ to start; the manifest's `php` is checked). It unpacks once to
+  ~/.cache/<id>/versions like the launcher (no zip extension needed). Small, but needs PHP where it runs.
+
+All the file's own options start with `--phpxe-` (`--phpxe-install [--phpxe-system]`, `--phpxe-uninstall
+[--phpxe-purge]`, `--phpxe-where`, `--phpxe-version`, `--phpxe-help`): every other argument, `--help` included, is
+the app's. Installing adds only the command (no menu entry or icon); installed.json says `"kind": "console"` and the
+`command`.
 
 ## Installing
 
