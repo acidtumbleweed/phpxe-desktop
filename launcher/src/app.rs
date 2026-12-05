@@ -134,6 +134,9 @@ pub fn run(config: Config) -> ! {
             app.windows.clear();
             app.server.stop();
             let _ = std::fs::remove_file(&control);
+            // Leave now: GTK's loop only looks at ControlFlow::Exit when another event comes, and with every window
+            // gone none may ever come (the window stayed on screen and the launcher never ended).
+            std::process::exit(0);
         }
     })
 }
