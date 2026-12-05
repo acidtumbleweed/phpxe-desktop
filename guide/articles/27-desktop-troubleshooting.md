@@ -68,6 +68,8 @@ Pages can't open files or folders. Do it from PHP with `Desktop::OpenExternal($p
 **No notification appears**
 Notifications go through the desktop's notification service. `phpxe-desktop doctor` shows whether one answers (`ok notifications (…)`). With `!! notifications`, nothing on this desktop shows them: GNOME, KDE, Cinnamon, Xfce and the Raspberry Pi desktop all have one, while a bare window manager or a remote session may not (install `dunst`, for example). When there is one, check the system's notification settings for apps, and Do Not Disturb. In the page, `phpxe.notify()` rejects with the reason when the service refuses.
 
+On GNOME, apps built with phpxe-desktop 0.2.0 or older sent notifications that GNOME removed at once: it drops a windowed app's notifications when the connection that sent them closes, and those versions closed it right away. Rebuild with 0.2.1 or newer.
+
 **The window stops responding when a file dialog opens**
 That was a bug in phpxe-desktop 0.1.0: its file dialogs (`phpxe.dialog.open`/`save`, `Desktop::OpenFile`/`SaveFile`) waited for a second copy of GTK that never ran. Rebuild the app with 0.2.0 or newer (`phpxe-desktop update`, then `phpxe-desktop build`).
 

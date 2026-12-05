@@ -67,6 +67,9 @@ struct App {
     icon: Option<(Vec<u8>, u32, u32)>,
     /// Kept for the app's life: on X11 what's copied is served by its owner, so it must not be dropped.
     clipboard: Option<arboard::Clipboard>,
+    /// The latest notifications' handles. Each holds the D-Bus connection that sent it, and GNOME Shell removes a
+    /// window-owning app's notifications as soon as their sender's connection closes: dropped at once, they vanished.
+    notifications: std::collections::VecDeque<notify_rust::NotificationHandle>,
 }
 
 pub fn run(config: Config) -> ! {
@@ -92,6 +95,7 @@ pub fn run(config: Config) -> ! {
         opened: 0,
         icon,
         clipboard: None,
+        notifications: std::collections::VecDeque::new(),
     };
     let control = config.control;
     let first = app.server.first_url(&config.start);
@@ -180,11 +184,14 @@ impl App {
                 if ok {
                     if let Some(p) = path {
                         let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-                        let _ = notify_rust::Notification::new()
+                        let shown = notify_rust::Notification::new()
                             .summary(&format!("Downloaded {name}"))
                             .body(&format!("Saved in {}", p.parent().map(|d| d.display().to_string()).unwrap_or_default()))
                             .appname(&self.m.name)
                             .show();
+                        if let Ok(h) = shown {
+                            self.keep_notification(h);
+                        }
                     }
                 }
             }
@@ -438,7 +445,8 @@ impl App {
                 if let Some(icon) = &self.m.window.icon {
                     n.icon(&self.places.app.join(icon).to_string_lossy());
                 }
-                n.show().map_err(|e| anyhow!("the notification couldn't be shown: {e}"))?;
+                let h = n.show().map_err(|e| anyhow!("the notification couldn't be shown: {e}"))?;
+                self.keep_notification(h);
                 Value::Null
             }
             "clipboard.read" => json!(self.clipboard()?.get_text().unwrap_or_default()),
@@ -464,6 +472,15 @@ impl App {
             }
             _ => bail!("there's no command \"{cmd}\""),
         })
+    }
+
+    /// Keeps a notification's connection open (see `notifications`); the oldest go past `KEEP_NOTIFICATIONS`.
+    fn keep_notification(&mut self, h: notify_rust::NotificationHandle) {
+        const KEEP_NOTIFICATIONS: usize = 20;
+        self.notifications.push_back(h);
+        while self.notifications.len() > KEEP_NOTIFICATIONS {
+            self.notifications.pop_front();
+        }
     }
 
     fn clipboard(&mut self) -> Result<&mut arboard::Clipboard> {
