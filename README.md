@@ -7,8 +7,16 @@ PHP and from JavaScript.
 
 Linux first (Ubuntu 22.04+ and anything with WebKitGTK 4.1). Windows and macOS come next.
 
+**Install** (everything, from nothing: the libraries for app windows, the `phpxe-desktop` command on your PATH, and
+[xe-market](https://github.com/acidtumbleweed/xe-market) to install apps with):
+
 ```bash
-bash install.sh                  # the phpxe-desktop command, from the latest release (or run the downloaded file)
+curl -fsSL https://raw.githubusercontent.com/acidtumbleweed/phpxe-desktop/main/install.sh | bash
+```
+
+To make apps too (build tools, PHP, Composer, Rust): add `-s -- --dev`, or answer yes when it asks.
+
+```bash
 phpxe-desktop new notes          # a new app from the template (--template todo: the to-do app), composer install included
 cd notes
 phpxe-desktop run                # work on it: reloads on every change, F12 = inspector
@@ -18,14 +26,26 @@ phpxe-desktop build              # dist/notes: the whole app in one file
 
 ## Install the tool
 
-The repository is private, so downloads go through `gh` (signed in). From a copy of the repository:
-
 ```bash
-bash install.sh                  # --version v0.2.0, --system (sudo: /usr/local/bin)
+curl -fsSL https://raw.githubusercontent.com/acidtumbleweed/phpxe-desktop/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/acidtumbleweed/phpxe-desktop/main/install.sh | bash -s -- --dev
 ```
 
-It downloads `phpxe-desktop-linux-<x86_64|aarch64>` from the release, checks its `.sha256` and runs `setup`. A downloaded
-file run with no command offers the same (in the terminal, or a window when opened from a file manager).
+`install.sh` (also `bash install.sh` from a copy of the repository) does, in order:
+
+1. **Libraries for app windows**: WebKitGTK 4.1, GTK 3, libxdo, through apt, dnf, pacman or zypper (sudo asks for your
+   password; skipped when they're there).
+2. **phpxe-desktop**: `phpxe-desktop-linux-<x86_64|aarch64>` from the latest release, checked against its `.sha256`,
+   then `setup` (~/.local/bin). ~/.local/bin is added to the PATH in ~/.profile (and ~/.bashrc, ~/.zshrc) when it
+   isn't there.
+3. **xe-market**: its latest release, checked against its publisher's keys (`market_keys` in the script, also pinned
+   in xe-market's settings so it trusts its own updates), then `--install`ed.
+4. With `--dev` (or yes when it asks): build tools and the -dev libraries, PHP with the extensions apps use, Composer
+   (~/.local/bin, its installer checked) and Rust (rustup, just for you).
+
+Options: `--dev`/`--no-dev`, `--no-market`, `--no-deps` (say what's missing instead of installing packages),
+`--version v0.3.1`, `--system` (the command for everyone, /usr/local/bin), `--yes` (no questions). Running it again
+updates phpxe-desktop and xe-market. A downloaded `phpxe-desktop` file run with no command offers `setup` too.
 
 | Command | |
 |---|---|

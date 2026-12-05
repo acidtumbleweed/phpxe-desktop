@@ -33,7 +33,9 @@ webview: WebKitGTK 4.1 on Linux) + PHP's built-in server + a PHP library (php/sr
 - **The tool installs itself** (`setup.rs`): `setup` copies the running file to ~/.local/bin (or /usr/local/bin,
   `--system`) by temp name + rename, `update` = `download()` (public URL, then `gh`: the repo is private) + `verify()`
   (.sha256) + the same install; no command from a file that isn't the installed one = `offer()` (tty prompt, else an rfd
-  dialog). `install.sh` does the first download. `runtime fetch` uses the same `download()`. `new` = `TEMPLATES` (hello,
+  dialog). `install.sh` = the one-command installer (curl | bash: distro libraries, the
+  command + PATH lines, xe-market checked against `market_keys` and pinned in its settings, `--dev` tools; keep it
+  shellcheck-clean and its questions on /dev/tty). `runtime fetch` uses the same `download()`. `new` = `TEMPLATES` (hello,
   todo: examples/* via include_str!; `personalise()` swaps name/id/slug) + `composer install`.
 - **File dialogs** = `gtk::FileChooserNative` on the UI thread (`App::file_dialog`), never rfd's FileDialog: rfd runs
   its own GTK thread, which deadlocks against tao's (the window froze). rfd is for message dialogs only, and only once
