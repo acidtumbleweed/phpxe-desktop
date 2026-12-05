@@ -12,10 +12,12 @@ unset XDG_DATA_HOME XDG_CACHE_HOME XDG_CONFIG_HOME XDG_RUNTIME_DIR PHPXE_RUNTIME
 mkdir -p "$HOME"
 data=$HOME/.local/share/dev.phpxe.e2e
 fail=0
+# File dialogs and notifications are checked when there's someone to answer them (xdotool) and a notification service.
+if command -v xdotool >/dev/null && command -v dunst >/dev/null; then export E2E_DESKTOP=1; else export E2E_DESKTOP=0; echo "(no xdotool/dunst: file dialogs and notifications aren't checked)"; fi
 
 run_app() { # file, args…
     rm -f "$data/report.json"
-    timeout 60 xvfb-run -a -s "-screen 0 1024x768x24" dbus-launch --exit-with-session "$@" >"$work/app.log" 2>&1 || true
+    timeout 60 xvfb-run -a -s "-screen 0 1024x768x24" dbus-launch --exit-with-session "$root/tests/e2e/session.sh" "$@" >"$work/app.log" 2>&1 || true
     if ! php "$root/tests/e2e/check.php" "$data/report.json"; then
         fail=1
         grep -v -i "egl\|a11y\|mesa\|dri" "$work/app.log" | tail -20 || true

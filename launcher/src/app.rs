@@ -398,24 +398,15 @@ impl App {
                 Value::Null
             }
             "dialog.open" => {
-                let d = self.file_dialog(args, from);
                 let multiple = args.get("multiple").and_then(Value::as_bool).unwrap_or(false);
-                let paths: Option<Vec<PathBuf>> = if args.get("directory").and_then(Value::as_bool).unwrap_or(false) {
-                    if multiple { d.pick_folders() } else { d.pick_folder().map(|p| vec![p]) }
-                } else if multiple {
-                    d.pick_files()
+                let action = if args.get("directory").and_then(Value::as_bool).unwrap_or(false) {
+                    gtk::FileChooserAction::SelectFolder
                 } else {
-                    d.pick_file().map(|p| vec![p])
+                    gtk::FileChooserAction::Open
                 };
-                json!(paths.unwrap_or_default())
+                json!(self.file_dialog(args, from, action, multiple))
             }
-            "dialog.save" => {
-                let mut d = self.file_dialog(args, from);
-                if let Some(name) = s("name") {
-                    d = d.set_file_name(name);
-                }
-                json!(d.save_file())
-            }
+            "dialog.save" => json!(self.file_dialog(args, from, gtk::FileChooserAction::Save, false).into_iter().next()),
             "dialog.message" => {
                 let level = match s("kind").as_deref() {
                     Some("warning") => rfd::MessageLevel::Warning,
@@ -440,6 +431,10 @@ impl App {
             "notify" => {
                 let mut n = notify_rust::Notification::new();
                 n.summary(&s("title").unwrap_or_else(|| self.m.name.clone())).body(&s("body").unwrap_or_default()).appname(&self.m.name);
+                if crate::install::installed(&self.m).is_some() {
+                    // Desktops name and group a notification by its app's .desktop file once there is one.
+                    n.hint(notify_rust::Hint::DesktopEntry(self.m.id.clone()));
+                }
                 if let Some(icon) = &self.m.window.icon {
                     n.icon(&self.places.app.join(icon).to_string_lossy());
                 }
@@ -478,25 +473,63 @@ impl App {
         Ok(self.clipboard.as_mut().unwrap())
     }
 
-    fn file_dialog(&self, args: &Value, from: Option<WindowId>) -> rfd::FileDialog {
-        let mut d = rfd::FileDialog::new();
-        if let Some(t) = args.get("title").and_then(Value::as_str) {
-            d = d.set_title(t);
-        }
-        if let Some(p) = args.get("path").and_then(Value::as_str) {
-            d = d.set_directory(p);
-        }
-        for f in args.get("filters").and_then(Value::as_array).into_iter().flatten() {
-            let name = f.get("name").and_then(Value::as_str).unwrap_or("Files");
-            let ext: Vec<&str> = f.get("extensions").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
-            if !ext.is_empty() {
-                d = d.add_filter(name, &ext);
+    /// A file chooser on the UI thread (the one tao runs GTK on), modal to the window that asked. FileChooserNative
+    /// uses the desktop's own picker through the portal where there is one. Cancelled = no paths.
+    fn file_dialog(&self, args: &Value, from: Option<WindowId>, action: gtk::FileChooserAction, multiple: bool) -> Vec<PathBuf> {
+        use gtk::prelude::*;
+        let s = |k: &str| args.get(k).and_then(Value::as_str);
+        let parent = self.target(args, from).ok().map(|w| w.window.gtk_window().clone());
+        let (title, accept) = match action {
+            gtk::FileChooserAction::Save => ("Save", "_Save"),
+            gtk::FileChooserAction::SelectFolder => (if multiple { "Choose folders" } else { "Choose a folder" }, "_Choose"),
+            _ => (if multiple { "Open files" } else { "Open a file" }, "_Open"),
+        };
+        let d = gtk::FileChooserNative::new(Some(s("title").unwrap_or(title)), parent.as_ref(), action, Some(accept), Some("_Cancel"));
+        d.set_modal(true);
+        d.set_select_multiple(multiple);
+        if let Some(p) = s("path") {
+            let p = Path::new(p);
+            if p.is_dir() {
+                d.set_current_folder(p);
+            } else if p.is_file() && action != gtk::FileChooserAction::Save {
+                d.set_filename(p);
+            } else if let Some(dir) = p.parent().filter(|d| d.is_dir()) {
+                d.set_current_folder(dir);
             }
         }
-        if let Ok(w) = self.target(args, from) {
-            d = d.set_parent(&w.window);
+        if action == gtk::FileChooserAction::Save {
+            d.set_do_overwrite_confirmation(true);
+            if let Some(name) = s("name") {
+                d.set_current_name(name);
+            }
         }
-        d
+        let filters: Vec<&Value> = args.get("filters").and_then(Value::as_array).into_iter().flatten().collect();
+        for f in &filters {
+            let ext: Vec<&str> = f.get("extensions").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+            if ext.is_empty() {
+                continue;
+            }
+            let filter = gtk::FileFilter::new();
+            filter.set_name(Some(&format!("{} ({})", f.get("name").and_then(Value::as_str).unwrap_or("Files"), ext.iter().map(|e| format!("*.{e}")).collect::<Vec<_>>().join(", "))));
+            for e in &ext {
+                // GTK's patterns care about case; file names often don't (.JPG).
+                filter.add_pattern(&format!("*.{e}"));
+                if e.to_lowercase() != e.to_uppercase() {
+                    filter.add_pattern(&format!("*.{}", e.to_lowercase()));
+                    filter.add_pattern(&format!("*.{}", e.to_uppercase()));
+                }
+            }
+            d.add_filter(filter);
+        }
+        if !filters.is_empty() && action != gtk::FileChooserAction::SelectFolder {
+            let all = gtk::FileFilter::new();
+            all.set_name(Some("All files"));
+            all.add_pattern("*");
+            d.add_filter(all);
+        }
+        let picked = if d.run() == gtk::ResponseType::Accept { d.filenames() } else { vec![] };
+        d.destroy();
+        picked
     }
 }
 

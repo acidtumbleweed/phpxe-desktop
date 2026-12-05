@@ -11,6 +11,7 @@ mod package;
 mod payload;
 mod runtime;
 mod server;
+mod setup;
 mod version;
 
 fn main() {

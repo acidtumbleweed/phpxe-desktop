@@ -1,10 +1,10 @@
-//! The developer's commands: phpxe-desktop new | run | build | runtime | doctor.
+//! The developer's commands: phpxe-desktop new | run | build | runtime | doctor | setup | update.
 
 use crate::launch::{self, Launch};
 use crate::manifest::{self, Manifest};
 use crate::package::{self, BuildOptions};
 use crate::runtime::{self, SystemRuntime};
-use crate::{app::UserEvent, pack, payload, version};
+use crate::{app::UserEvent, pack, payload, setup, version};
 use anyhow::{Context, Result, bail};
 use std::collections::BTreeMap;
 use std::fs;
@@ -16,8 +16,10 @@ use tao::event_loop::EventLoopProxy;
 pub const HELP: &str = "phpxe-desktop: desktop apps built with phpxe
 
 Making an app
-  phpxe-desktop new <folder> [--name \"My App\"] [--id com.example.myapp]
-                              A new app from the hello template
+  phpxe-desktop new <folder> [--template hello|todo] [--name \"My App\"] [--id com.example.myapp]
+                              A new app in <folder> (. = here), ready to run: composer install
+                              runs too unless --no-install. Templates: hello (a page and an
+                              about page), todo (the guide's to-do list: SQLite, forms, dialogs)
   phpxe-desktop run [folder]  Run it while you work on it: reloads when files change,
                               F12 opens the inspector
   phpxe-desktop build [folder] [--mode bundled|system] [--runtime <php>] [-o <file>]
@@ -39,12 +41,26 @@ PHP
   phpxe-desktop runtime fetch [8.3]    Download the static PHP built by this project
 
   phpxe-desktop doctor [folder]  Is everything in place?
-  phpxe-desktop version";
+  phpxe-desktop version
+
+This tool
+  phpxe-desktop setup [--system]  Install this file as the phpxe-desktop command (~/.local/bin;
+                                  --system: /usr/local/bin for everyone, with sudo)
+  phpxe-desktop setup --uninstall [--system]
+  phpxe-desktop update [--version v0.1.0] [--force]
+                                  Download the newest release and replace the installed command";
 
 pub fn main(args: Vec<String>) -> Result<()> {
     let a: Vec<&str> = args.iter().map(String::as_str).collect();
     match a.as_slice() {
-        [] | ["help" | "--help" | "-h", ..] => println!("{HELP}"),
+        [] => {
+            if !setup::offer() {
+                println!("{HELP}");
+            }
+        }
+        ["help" | "--help" | "-h", ..] => println!("{HELP}"),
+        ["setup", rest @ ..] => setup::setup(rest)?,
+        ["update", rest @ ..] => setup::update(rest)?,
         ["version" | "--version" | "-V", ..] => println!("phpxe-desktop {}", env!("CARGO_PKG_VERSION")),
         ["new", rest @ ..] => new(rest)?,
         ["run", rest @ ..] => run(rest)?,
@@ -93,54 +109,136 @@ fn app_dir(pos: &[&str]) -> Result<PathBuf> {
 
 // region new
 
-const TEMPLATE: &[(&str, &str)] = &[
-    ("phpxe-desktop.json", include_str!("../../examples/hello/phpxe-desktop.json")),
-    ("composer.json", include_str!("../../examples/hello/composer.json")),
-    ("phpxe.json", include_str!("../../examples/hello/phpxe.json")),
-    (".gitignore", include_str!("../../examples/hello/.gitignore")),
-    ("README.md", include_str!("../../examples/hello/README.md")),
-    ("components/layout.html", include_str!("../../examples/hello/components/layout.html")),
-    ("pages/index.html", include_str!("../../examples/hello/pages/index.html")),
-    ("pages/about.html", include_str!("../../examples/hello/pages/about.html")),
-    ("public/index.php", include_str!("../../examples/hello/public/index.php")),
-    ("public/app.js", include_str!("../../examples/hello/public/app.js")),
-    ("public/app.css", include_str!("../../examples/hello/public/app.css")),
-];
-const TEMPLATE_ICON: &[u8] = include_bytes!("../../examples/hello/icon.png");
+/// A starting point for `new`: its files, and the name, id and slug they're written with (replaced by the new app's).
+struct Template {
+    files: &'static [(&'static str, &'static str)],
+    icon: &'static [u8],
+    name: &'static str,
+    id: &'static str,
+    slug: &'static str,
+}
+
+const HELLO: Template = Template {
+    files: &[
+        ("phpxe-desktop.json", include_str!("../../examples/hello/phpxe-desktop.json")),
+        ("composer.json", include_str!("../../examples/hello/composer.json")),
+        ("phpxe.json", include_str!("../../examples/hello/phpxe.json")),
+        (".gitignore", include_str!("../../examples/hello/.gitignore")),
+        ("README.md", include_str!("../../examples/hello/README.md")),
+        ("components/layout.html", include_str!("../../examples/hello/components/layout.html")),
+        ("pages/index.html", include_str!("../../examples/hello/pages/index.html")),
+        ("pages/about.html", include_str!("../../examples/hello/pages/about.html")),
+        ("public/index.php", include_str!("../../examples/hello/public/index.php")),
+        ("public/app.js", include_str!("../../examples/hello/public/app.js")),
+        ("public/app.css", include_str!("../../examples/hello/public/app.css")),
+    ],
+    icon: include_bytes!("../../examples/hello/icon.png"),
+    name: "Hello",
+    id: "com.example.hello",
+    slug: "hello",
+};
+
+const TODO: Template = Template {
+    files: &[
+        ("phpxe-desktop.json", include_str!("../../examples/todo/phpxe-desktop.json")),
+        ("composer.json", include_str!("../../examples/todo/composer.json")),
+        ("phpxe.json", include_str!("../../examples/todo/phpxe.json")),
+        (".gitignore", include_str!("../../examples/todo/.gitignore")),
+        ("README.md", include_str!("../../examples/todo/README.md")),
+        ("components/layout.html", include_str!("../../examples/todo/components/layout.html")),
+        ("components/task-item.html", include_str!("../../examples/todo/components/task-item.html")),
+        ("pages/index.html", include_str!("../../examples/todo/pages/index.html")),
+        ("public/index.php", include_str!("../../examples/todo/public/index.php")),
+        ("public/app.js", include_str!("../../examples/todo/public/app.js")),
+        ("public/app.css", include_str!("../../examples/todo/public/app.css")),
+        ("src/Tasks.php", include_str!("../../examples/todo/src/Tasks.php")),
+    ],
+    icon: include_bytes!("../../examples/todo/icon.png"),
+    name: "To-do",
+    id: "com.example.todo",
+    slug: "todo",
+};
+
+const TEMPLATES: &[(&str, &Template)] = &[("hello", &HELLO), ("todo", &TODO)];
+
+/// A template file with the new app's name, id and slug in place of the template's.
+fn personalise(t: &Template, path: &str, text: &str, name: &str, id: &str, slug: &str) -> Result<String> {
+    let json = serde_json::to_string(name)?;
+    let n = t.name;
+    Ok(match path {
+        "composer.json" => text.replace(&format!("example/{}", t.slug), &format!("example/{slug}")),
+        "public/app.js" => {
+            // A JS string ('…') and a template literal (`…`) holding the name.
+            let tpl = name.replace('\\', "\\\\").replace('`', "\\`").replace("${", "\\${");
+            text.replace(&format!("phpxe.notify('{n}'"), &format!("phpxe.notify({}", json.replace('\'', "\\'")))
+                .replace(&format!("`{n} ("), &format!("`{tpl} ("))
+                .replace(&format!(": '{n}'"), &format!(": {json}"))
+                .replace(t.id, id)
+        }
+        _ => text
+            .replace(t.id, id)
+            .replace(&format!("\"name\": \"{n}\""), &format!("\"name\": {json}"))
+            .replace(&format!("\"{n}\""), &json)
+            .replace(&format!("# {n}\n"), &format!("# {name}\n"))
+            .replace(&format!("title=\"{n}\""), &format!("title=\"{}\"", html(name)))
+            .replace(&format!("<h1>{n}</h1>"), &format!("<h1>{}</h1>", html(name)))
+            .replace(&format!("About {n}"), &format!("About {}", html(name)))
+            .replace(&format!("dist/{}", t.slug), &format!("dist/{slug}")),
+    })
+}
 
 fn new(args: &[&str]) -> Result<()> {
-    let (pos, opts) = parse(args, &[])?;
-    let Some(folder) = pos.first() else { bail!("phpxe-desktop new <folder>") };
+    let (pos, opts) = parse(args, &["no-install"])?;
+    let Some(folder) = pos.first() else {
+        bail!("which folder? phpxe-desktop new <folder> (or `new .` for the one you're in)")
+    };
+    let which = opts.get("template").map(String::as_str).unwrap_or("hello");
+    let Some((_, t)) = TEMPLATES.iter().find(|(k, _)| *k == which) else {
+        bail!("there's no template \"{which}\" (there's {})", TEMPLATES.iter().map(|(k, _)| *k).collect::<Vec<_>>().join(", "))
+    };
     let dir = PathBuf::from(folder);
-    if dir.exists() && fs::read_dir(&dir)?.next().is_some() {
-        bail!("{} isn't empty", dir.display());
+    if dir.exists() {
+        // An empty folder, or a fresh git clone, is fine.
+        let busy = fs::read_dir(&dir)?.filter_map(|e| e.ok()).any(|e| e.file_name() != ".git");
+        if busy {
+            bail!("{} isn't empty (new makes an app in an empty or new folder)", dir.display());
+        }
     }
+    fs::create_dir_all(&dir)?;
+    let dir = fs::canonicalize(&dir)?;
     let base = dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "app".into());
     let name = opts.get("name").cloned().unwrap_or_else(|| title_case(&base));
     let slug: String = name.to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect::<String>();
     let slug = slug.split('-').filter(|s| !s.is_empty()).collect::<Vec<_>>().join("-");
+    let slug = if slug.is_empty() { "app".to_string() } else { slug };
     let id = opts.get("id").cloned().unwrap_or_else(|| format!("com.example.{}", slug.replace('-', "")));
-    for (path, text) in TEMPLATE {
+    for (path, text) in t.files {
         let to = dir.join(path);
         fs::create_dir_all(to.parent().unwrap())?;
-        let text = match *path {
-            "phpxe-desktop.json" | "README.md" | "pages/index.html" | "components/layout.html" | "pages/about.html" | "public/app.js" => text
-                .replace("com.example.hello", &id)
-                .replace("\"Hello\"", &serde_json::to_string(&name)?)
-                .replace("# Hello", &format!("# {name}"))
-                .replace("title=\"Hello\"", &format!("title=\"{}\"", html(&name)))
-                .replace("<h1>Hello</h1>", &format!("<h1>{}</h1>", html(&name)))
-                .replace("About Hello", &format!("About {}", html(&name)))
-                .replace("dist/hello", &format!("dist/{slug}"))
-                .replace("phpxe.notify('Hello'", &format!("phpxe.notify({}", serde_json::to_string(&name)?.replace('\'', "\\'"))),
-            "composer.json" => text.replace("example/hello", &format!("example/{slug}")),
-            _ => text.to_string(),
-        };
-        fs::write(&to, text)?;
+        fs::write(&to, personalise(t, path, text, &name, &id, &slug)?)?;
     }
-    fs::write(dir.join("icon.png"), TEMPLATE_ICON)?;
-    Manifest::load(&dir)?;
-    println!("{name} is in {}.\n\nNext:\n  cd {}\n  composer install\n  phpxe-desktop run", dir.display(), dir.display());
+    fs::write(dir.join("icon.png"), t.icon)?;
+    Manifest::load(&dir).context("the new app's manifest doesn't check out (try another --name or --id)")?;
+    println!("{name} ({id}, from the {which} template) is in {}.", dir.display());
+
+    let shown = if PathBuf::from(folder) == Path::new(".") { None } else { Some(folder.to_string()) };
+    let mut next: Vec<String> = shown.iter().map(|f| format!("cd {f}")).collect();
+    let composer = Command::new("composer").arg("--version").stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().map(|s| s.success()).unwrap_or(false);
+    if opts.contains_key("no-install") {
+        next.push("composer install".into());
+    } else if !composer {
+        println!("\nComposer isn't installed here, so its packages aren't in yet (https://getcomposer.org).");
+        next.push("composer install".into());
+    } else {
+        println!("\nRunning composer install…");
+        let ok = Command::new("composer").args(["install", "--no-interaction"]).current_dir(&dir).status().map(|s| s.success()).unwrap_or(false);
+        if !ok {
+            println!("\ncomposer install didn't finish: fix what it says, then run it again in {}.", dir.display());
+            next.push("composer install".into());
+        }
+    }
+    next.push("phpxe-desktop run".into());
+    println!("\nNext:\n  {}", next.join("\n  "));
     Ok(())
 }
 
@@ -415,22 +513,10 @@ fn runtime_cmd(args: &[&str]) -> Result<()> {
         ["fetch", rest @ ..] => {
             let minor = rest.first().copied().unwrap_or(DEFAULT_STATIC);
             let file = format!("php-{minor}-static-linux-{}.tar.gz", std::env::consts::ARCH);
-            let url = format!("{RUNTIMES_URL}/{file}");
             let tmp = package::TempDir::new("fetch")?;
-            let tar = tmp.0.join(&file);
-            eprintln!("Downloading {url}");
-            for (u, to) in [(url.clone(), tar.clone()), (format!("{url}.sha256"), tmp.0.join("sum"))] {
-                let ok = Command::new("curl").args(["-fL", "--retry", "3", "-o"]).arg(&to).arg(&u).status().context("can't run curl")?.success();
-                if !ok {
-                    bail!("can't download {u}");
-                }
-            }
-            let want = fs::read_to_string(tmp.0.join("sum"))?.split_whitespace().next().unwrap_or("").to_lowercase();
-            use sha2::Digest;
-            let got = hex::encode(sha2::Sha256::digest(fs::read(&tar)?));
-            if want != got {
-                bail!("the download doesn't match its checksum");
-            }
+            eprintln!("Downloading {file} (the \"{RUNTIMES_TAG}\" release of {})", setup::REPO);
+            let tar = setup::download(Some(RUNTIMES_TAG), &file, &tmp.0)?;
+            setup::verify(Some(RUNTIMES_TAG), &tar)?;
             let name = opts.get("name").cloned().unwrap_or_else(|| format!("php-{minor}-static"));
             return runtime_cmd(&["import", tar.to_str().unwrap(), "--name", &name]);
         }
@@ -462,7 +548,7 @@ fn runtime_cmd(args: &[&str]) -> Result<()> {
 }
 
 /// Where `runtime fetch` downloads static PHPs from: the release this project's Static PHP workflow publishes.
-const RUNTIMES_URL: &str = "https://github.com/acidtumbleweed/phpxe-desktop/releases/download/runtimes";
+const RUNTIMES_TAG: &str = "runtimes";
 const DEFAULT_STATIC: &str = "8.3";
 
 fn ver_of(r: &SystemRuntime) -> String {
@@ -523,6 +609,10 @@ fn doctor(args: &[&str]) -> Result<()> {
     println!("{}WebKitGTK 4.1{}", ok(webkit), if webkit { "" } else { ": sudo apt install libwebkit2gtk-4.1-0" });
     let display = std::env::var("DISPLAY").is_ok() || std::env::var("WAYLAND_DISPLAY").is_ok();
     println!("{}a display{}", ok(display), if display { "" } else { " (no DISPLAY or WAYLAND_DISPLAY: windows can't open here)" });
+    match notify_rust::get_server_information() {
+        Ok(i) => println!("{}notifications ({} {})", ok(true), i.name, i.version),
+        Err(e) => println!("{}notifications: no notification service answers ({e}); apps' notifications won't show", ok(false)),
+    }
     for p in runtime::config_paths() {
         println!("   runtime config {} {}", p.display(), if p.exists() { "" } else { "(none)" });
     }

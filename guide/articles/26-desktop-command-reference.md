@@ -5,10 +5,10 @@ Every `phpxe-desktop` command, and the options every built app understands. `php
 ### new
 
 ```bash
-phpxe-desktop new <folder> [--name "My App"] [--id com.example.myapp]
+phpxe-desktop new <folder> [--template hello|todo] [--name "My App"] [--id com.example.myapp] [--no-install]
 ```
 
-A new app from the built-in template, in a new folder. `--name` defaults to the folder's name in title case; `--id` to `com.example.<name>`. Then `cd <folder> && composer install`.
+A new app in `<folder>`: a new folder, or an empty one (a fresh git clone is fine; `.` is the one you're in). `--template` picks the starting point: `hello` (the default: a page, an about page, a button per desktop feature) or `todo` (the tutorial's to-do list). `--name` defaults to the folder's name in title case; `--id` to `com.example.<name>`. The name and id are written into the manifest, pages, README and `composer.json`. Then it runs `composer install` there, unless `--no-install` or Composer isn't installed.
 
 ### run
 
@@ -40,13 +40,34 @@ What a built file holds: the app's name, version and id, its files and size, the
 phpxe-desktop doctor [folder]
 ```
 
-Checks this computer (WebKitGTK, a display, the runtime config and its PHPs, runtimes to bundle) and, given an app's folder, that app (its manifest, entry, icon, whether a PHP here runs it, whether a build would find a PHP to bundle). Lines start with `ok` or `!!`.
+Checks this computer (WebKitGTK, a display, a notification service, the runtime config and its PHPs, runtimes to bundle) and, given an app's folder, that app (its manifest, entry, icon, whether a PHP here runs it, whether a build would find a PHP to bundle). Lines start with `ok` or `!!`.
 
 ### version
 
 ```bash
 phpxe-desktop version
 ```
+
+## The tool itself
+
+### setup
+
+```bash
+phpxe-desktop setup [--system]
+phpxe-desktop setup --uninstall [--system]
+```
+
+Installs the file you ran as the `phpxe-desktop` command: `~/.local/bin/phpxe-desktop`, or `/usr/local/bin/phpxe-desktop` for everyone with `--system` (run with `sudo`). It replaces an older copy (and a link to a hand-installed `phpxe-desktop-linux-*` file, which it removes) and says whether your `PATH` finds it yet. Started with no command, a downloaded file that isn't installed asks whether to do this. `--uninstall` removes the command; packed runtimes stay in `~/.local/share/phpxe-desktop`.
+
+### update
+
+```bash
+phpxe-desktop update [--version v0.2.0] [--force]
+```
+
+Downloads the newest release for this processor (or the one `--version` names), checks its sha256, and replaces the installed command. Nothing happens when you already have that version, unless `--force`. Installed for everyone, it needs `sudo`. The download tries GitHub's public address, then `gh` (a private repository).
+
+`install.sh` in the repository does the first install the same way: `bash install.sh [--version v0.2.0] [--system]`.
 
 ## PHP runtimes
 

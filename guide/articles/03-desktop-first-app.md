@@ -13,14 +13,18 @@ phpxe-desktop new notes --name "Notes" --id com.yourname.notes
 
 Both are optional. Without them, the name comes from the folder (`Notes`) and the id is `com.example.notes`.
 
-## 2. Install its PHP packages
+The folder may already exist if it's empty (a fresh `git clone` of an empty repository counts). `phpxe-desktop new .` makes the app in the folder you're in.
+
+There are two templates. `--template hello` (the default) is this small app with a page per feature. `--template todo` is the [tutorial's](article:desktop-tutorial-start) finished to-do list, with a database, forms, dialogs and a file export, if you'd rather start from something fuller.
+
+## 2. Its PHP packages
+
+`new` finishes by running `composer install` in the new folder, which brings in **phpxe** (the template compiler) and **phpxe-desktop's PHP library** (`Phpxe\Desktop\Desktop`) under `vendor/`. If Composer isn't installed, or you passed `--no-install`, do it yourself:
 
 ```bash
 cd notes
 composer install
 ```
-
-That brings in **phpxe** (the template compiler) and **phpxe-desktop's PHP library** (`Phpxe\Desktop\Desktop`) under `vendor/`.
 
 > **Note:** Both packages come from GitHub repositories listed in `composer.json`. If they're private, Composer asks for a GitHub token the first time. `gh auth token` prints yours, and `composer config --global github-oauth.github.com "$(gh auth token)"` saves it for Composer.
 

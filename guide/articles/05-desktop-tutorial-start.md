@@ -36,8 +36,9 @@ Decisions, and why:
 ```bash
 phpxe-desktop new todo --name "To-do" --id com.yourname.todo
 cd todo
-composer install
 ```
+
+(`new` also runs `composer install`.) This tutorial builds the to-do app step by step from the plain template. To skip ahead and look at the finished one, `phpxe-desktop new todo-done --template todo` makes a copy of it.
 
 The template is a small notes app. Clear out what you won't use:
 

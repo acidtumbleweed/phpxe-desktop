@@ -30,6 +30,13 @@ $want = [
     'php.unknown' => 'there\'s no command "nope"',
     'php.wrongToken' => 'wrong token',
 ];
+// The dialogs and notifications need tests/e2e/session.sh's helpers (xdotool, dunst).
+if (getenv('E2E_DESKTOP') === '1') {
+    $want['js.pickCancel'] = [];
+    $want['js.pickFile'] = [getenv('HOME') . '/pick-me.txt'];
+    $want['js.saveCancel'] = null;
+    $want['js.notify'] = 'sent';
+}
 $flat = $r;
 foreach ($r['php'] ?? [] as $k => $v) $flat["php.$k"] = $v;
 $fails = 0;

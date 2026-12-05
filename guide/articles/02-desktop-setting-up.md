@@ -35,26 +35,59 @@ Each release on GitHub has a ready-made launcher for each kind of processor:
 
 `uname -m` tells you which one you need (`x86_64` or `aarch64`).
 
-The repository is private, so download with the GitHub CLI (`gh`), signed in as someone who can see it. Then check the download against its checksum, make it executable, and put it where your shell finds programs:
+The repository is private, so the download goes through the GitHub CLI (`gh`), signed in as someone who can see it (`gh auth status` tells you).
+
+**The easy way: `install.sh`.** If you have a copy of the repository (`gh repo clone acidtumbleweed/phpxe-desktop`), run its install script. It picks the file for your processor, downloads it, checks its checksum and installs it:
 
 ```bash
-mkdir -p ~/.local/bin && cd ~/.local/bin
-gh release download v0.1.0 -R acidtumbleweed/phpxe-desktop -p "phpxe-desktop-linux-$(uname -m)*" --clobber
-sha256sum -c "phpxe-desktop-linux-$(uname -m).sha256"
-chmod +x "phpxe-desktop-linux-$(uname -m)"
-ln -sf "phpxe-desktop-linux-$(uname -m)" phpxe-desktop
-rm "phpxe-desktop-linux-$(uname -m).sha256"
+bash phpxe-desktop/install.sh
 ```
 
-What each line does:
+It prints where the command went and whether your terminal can find it yet. Add `--version v0.2.0` for a particular release, or `--system` (with `sudo`) to install it for everyone in `/usr/local/bin`.
 
-1. `~/.local/bin` is your own folder for programs. Ubuntu puts it on your `PATH` automatically once it exists (you may need to open a new terminal the first time).
-2. `gh release download` fetches the launcher for your processor and its `.sha256` file. `--clobber` replaces an older copy.
-3. `sha256sum -c` checks the file arrived whole and unchanged. It should print `OK`.
-4. `chmod +x` lets it run as a program. Downloads never are, at first.
-5. The link gives it its short name, so you type `phpxe-desktop`, not the long file name.
+**Or download the file yourself and let it install itself:**
 
-To update later, run the same lines with the new version number.
+```bash
+cd ~/Downloads
+gh release download -R acidtumbleweed/phpxe-desktop -p "phpxe-desktop-linux-$(uname -m)*" --clobber
+sha256sum -c "phpxe-desktop-linux-$(uname -m).sha256"
+chmod +x "phpxe-desktop-linux-$(uname -m)"
+"./phpxe-desktop-linux-$(uname -m)"
+```
+
+Run with no command, a file that isn't installed yet asks:
+
+```
+This is phpxe-desktop 0.2.0, run from /home/you/Downloads/phpxe-desktop-linux-x86_64.
+Install phpxe-desktop 0.2.0 as the `phpxe-desktop` command (in ~/.local/bin)? [Y/n]
+```
+
+Press Enter and it copies itself to `~/.local/bin/phpxe-desktop`. You can delete the download afterwards. `./phpxe-desktop-linux-x86_64 setup` does the same without asking. (Opened from the file manager instead of a terminal, it asks in a window.)
+
+What those lines do:
+
+1. `gh release download` fetches the newest launcher for your processor (`uname -m` is `x86_64` or `aarch64`) and its `.sha256` file. `--clobber` replaces an older copy.
+2. `sha256sum -c` checks the file arrived whole and unchanged. It should print `OK`.
+3. `chmod +x` lets it run as a program. Downloads never are, at first.
+4. Running it offers the install.
+
+`~/.local/bin` is your own folder for programs. Ubuntu and Raspberry Pi OS put it on your `PATH` when you sign in, once it exists, so the first time you may need to open a new terminal (or sign in again). The installer tells you, and prints the line that makes it work right away.
+
+### Updating and removing
+
+```bash
+phpxe-desktop update
+```
+
+`update` downloads the newest release, checks its checksum, and replaces the installed command. It says so when you already have the newest. `--version v0.2.0` installs a particular one.
+
+```bash
+phpxe-desktop setup --uninstall
+```
+
+That removes the command. The PHP runtimes you packed or fetched stay in `~/.local/share/phpxe-desktop` until you delete that folder. Apps you built and installed keep working either way: they don't need the tool.
+
+> **Note:** If you installed an older version by hand (a `phpxe-desktop` link to `phpxe-desktop-linux-x86_64` in `~/.local/bin`), `setup` or `update` replaces the link with the file itself and removes the old download.
 
 ### Built from source
 
@@ -66,7 +99,7 @@ curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
 . "$HOME/.cargo/env"
 gh repo clone acidtumbleweed/phpxe-desktop
 cd phpxe-desktop/launcher && cargo build --release
-ln -sf "$PWD/target/release/phpxe-desktop" ~/.local/bin/phpxe-desktop
+target/release/phpxe-desktop setup
 ```
 
 The first build takes a few minutes on a PC (10–20 on a Raspberry Pi). Later builds only redo what changed. Always use `--release`: a debug build works but is about 60 times larger, and it ends up inside every app you build.
@@ -80,9 +113,10 @@ phpxe-desktop doctor
 `doctor` lists what it finds, with `ok` or `!!` and what to do about each `!!`:
 
 ```
-phpxe-desktop 0.1.0 (linux-x86_64)
+phpxe-desktop 0.2.0 (x86_64-linux-gnu)
 ok WebKitGTK 4.1
 ok a display
+ok notifications (gnome-shell 46.0)
    runtime config /home/you/.config/phpxe-desktop/runtimes.json (none)
 ok PHP "php" 8.3.6 (/usr/bin/php)
 !! 0 PHP runtime(s) to bundle

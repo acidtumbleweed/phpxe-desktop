@@ -1,12 +1,14 @@
 [package]
 name = "phpxe-desktop"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 
 [dependencies]
 anyhow = "1.0.105"
 arboard = "3.7.0"
 dirs = "7.0.0"
+# The same GTK tao draws its windows with: file dialogs run on its thread (rfd's own GTK thread deadlocks there).
+gtk = "0.19"
 hex = "0.4.3"
 libc = "0.2.191"
 notify-rust = "4.19.0"

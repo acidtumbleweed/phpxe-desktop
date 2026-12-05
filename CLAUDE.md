@@ -30,10 +30,18 @@ webview: WebKitGTK 4.1 on Linux) + PHP's built-in server + a PHP library (php/sr
   → the same `App::command` with `trusted = true`. **A new command** = a branch in `App::command` + bridge.js (if
   pages get it) + `Desktop.php` (if PHP gets it) + README tables + the e2e app. Pages may never open files/programs
   (`shell.open` is http(s)/mailto for them); keep that line.
+- **The tool installs itself** (`setup.rs`): `setup` copies the running file to ~/.local/bin (or /usr/local/bin,
+  `--system`) by temp name + rename, `update` = `download()` (public URL, then `gh`: the repo is private) + `verify()`
+  (.sha256) + the same install; no command from a file that isn't the installed one = `offer()` (tty prompt, else an rfd
+  dialog). `install.sh` does the first download. `runtime fetch` uses the same `download()`. `new` = `TEMPLATES` (hello,
+  todo: examples/* via include_str!; `personalise()` swaps name/id/slug) + `composer install`.
+- **File dialogs** = `gtk::FileChooserNative` on the UI thread (`App::file_dialog`), never rfd's FileDialog: rfd runs
+  its own GTK thread, which deadlocks against tao's (the window froze). rfd is for message dialogs only.
 - **Install** (`install.rs`, Linux): copy + `~/.local/bin` symlink + .desktop (`exec_quote`) + hicolor icon + mime
   XML, all listed in `installed.json` so `--uninstall` removes exactly those; `--system` = /opt + /usr/local (root).
 - Tests (must stay green): `cd launcher && cargo test`; `tests/e2e.sh launcher/target/release/phpxe-desktop` (needs
-  xvfb-run, dbus-launch, php: builds tests/e2e/app, runs every bridge/control call, install/uninstall, a bundled PHP).
+  xvfb-run, dbus-launch, php: builds tests/e2e/app, runs every bridge/control call, install/uninstall, a bundled PHP;
+  with xdotool + dunst, `tests/e2e/session.sh` also answers file dialogs by title and checks notifications).
   Screenshots: `xvfb-run -a -s "-screen 0 1200x800x24" bash -c 'dbus-launch --exit-with-session <app> & sleep 8;
   import -window root out.png; kill %1'`. Never `rm -rf $HOME` in tests: point HOME at a temp folder.
 - Keep the release launcher small (profile.release: opt-level s, lto, strip, panic abort); it's in every app.

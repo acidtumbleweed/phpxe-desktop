@@ -73,6 +73,11 @@ if ($path === '/second') {
   await t('second', () => phpxe.window.open('/second', {label: 'two', width: 400, height: 300}));
   await new Promise(ok => setTimeout(ok, 2500));
   await t('afterClose', () => phpxe.window.list().then(l => l.map(w => w.label)));
+  // A file picker and a notification (tests/e2e/session.sh answers the picker with Escape, or picks a file).
+  await t('pickCancel', () => phpxe.dialog.open({title: 'e2e cancel', multiple: true}));
+  await t('pickFile', () => phpxe.dialog.open({title: 'e2e pick', filters: [{name: 'Text', extensions: ['txt']}]}));
+  await t('saveCancel', () => phpxe.dialog.save({title: 'e2e save', name: 'out.txt'}));
+  await t('notify', () => phpxe.notify('e2e', 'A notification').then(() => 'sent'));
   await fetch('/report', {method: 'POST', body: JSON.stringify(r)});
   document.getElementById('s').textContent = 'done';
   setTimeout(() => phpxe.app.quit(), 300);

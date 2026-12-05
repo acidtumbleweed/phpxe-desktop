@@ -8,12 +8,30 @@ PHP and from JavaScript.
 Linux first (Ubuntu 22.04+ and anything with WebKitGTK 4.1). Windows and macOS come next.
 
 ```bash
-phpxe-desktop new notes          # a new app from the template
-cd notes && composer install
+bash install.sh                  # the phpxe-desktop command, from the latest release (or run the downloaded file)
+phpxe-desktop new notes          # a new app from the template (--template todo: the to-do app), composer install included
+cd notes
 phpxe-desktop run                # work on it: reloads on every change, F12 = inspector
 phpxe-desktop build              # dist/notes: the whole app in one file
 ./dist/notes --install           # in the applications menu, with its icon
 ```
+
+## Install the tool
+
+The repository is private, so downloads go through `gh` (signed in). From a copy of the repository:
+
+```bash
+bash install.sh                  # --version v0.2.0, --system (sudo: /usr/local/bin)
+```
+
+It downloads `phpxe-desktop-linux-<x86_64|aarch64>` from the release, checks its `.sha256` and runs `setup`. A downloaded
+file run with no command offers the same (in the terminal, or a window when opened from a file manager).
+
+| Command | |
+|---|---|
+| `phpxe-desktop setup [--system]` | Install this file as the `phpxe-desktop` command (`~/.local/bin`, or `/usr/local/bin`); says whether `PATH` finds it. |
+| `phpxe-desktop setup --uninstall [--system]` | Remove it (packed runtimes stay in `~/.local/share/phpxe-desktop`). |
+| `phpxe-desktop update [--version v0.2.0] [--force]` | Download the newest release, check it, replace the installed command. |
 
 ## How it works
 

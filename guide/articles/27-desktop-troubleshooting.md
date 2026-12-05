@@ -66,7 +66,10 @@ Same: a browser, or a page that isn't the app's own (another site, or inside an 
 Pages can't open files or folders. Do it from PHP with `Desktop::OpenExternal($path)`.
 
 **No notification appears**
-Notifications go through the desktop's notification service. Check the system's notification settings for apps, and Do Not Disturb.
+Notifications go through the desktop's notification service. `phpxe-desktop doctor` shows whether one answers (`ok notifications (…)`). With `!! notifications`, nothing on this desktop shows them: GNOME, KDE, Cinnamon, Xfce and the Raspberry Pi desktop all have one, while a bare window manager or a remote session may not (install `dunst`, for example). When there is one, check the system's notification settings for apps, and Do Not Disturb. In the page, `phpxe.notify()` rejects with the reason when the service refuses.
+
+**The window stops responding when a file dialog opens**
+That was a bug in phpxe-desktop 0.1.0: its file dialogs (`phpxe.dialog.open`/`save`, `Desktop::OpenFile`/`SaveFile`) waited for a second copy of GTK that never ran. Rebuild the app with 0.2.0 or newer (`phpxe-desktop update`, then `phpxe-desktop build`).
 
 **The clipboard is empty after the app closes**
 On X11 the clipboard belongs to the program that copied: when it quits, what it copied goes (unless a clipboard manager keeps it). This is how X11 works for every app.
