@@ -16,6 +16,10 @@ mod version;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // A dialog asked for by this same program before its window opens (install::ask), in a process of its own.
+    if let Some(code) = install::dialog_child(&args) {
+        std::process::exit(code);
+    }
     let exe = std::env::current_exe().expect("can't find this program");
     let result = match payload::find(&exe) {
         Ok(Some(p)) => {

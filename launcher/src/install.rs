@@ -216,19 +216,48 @@ pub fn maybe_offer(m: &Manifest, file: &Path, app: &Places, php: &Php) {
     if declined.exists() {
         return;
     }
-    let yes = rfd::MessageDialog::new()
-        .set_title(format!("Install {}?", m.name))
-        .set_description(format!("Add {} to your applications, so you can start it from the menu like any other app?", m.name))
-        .set_buttons(rfd::MessageButtons::YesNo)
-        .show();
-    if matches!(yes, rfd::MessageDialogResult::Yes) {
+    let yes = ask(&format!("Install {}?", m.name), &format!("Add {} to your applications, so you can start it from the menu like any other app?", m.name), true);
+    if yes {
         if let Err(e) = install(m, file, app, php, false) {
-            let _ = rfd::MessageDialog::new().set_title(&m.name).set_description(format!("It couldn't be installed: {e:#}")).set_level(rfd::MessageLevel::Error).show();
+            ask(&m.name, &format!("It couldn't be installed: {e:#}"), false);
         }
     } else {
         let _ = fs::create_dir_all(&app.data);
         let _ = fs::write(declined, "");
     }
+}
+
+const DIALOG_FLAG: &str = "--phpxe-dialog";
+
+/// A message box (yes/no when `question`) shown by a child process of this same program. rfd's GTK dialogs run on
+/// a GTK thread of their own that then keeps GTK's main context, so one shown before the window's event loop starts
+/// made tao fail ("Failed to acquire ownership of main context"): the app crashed right after the install offer.
+pub fn ask(title: &str, text: &str, question: bool) -> bool {
+    let Ok(exe) = std::env::current_exe() else { return false };
+    Command::new(exe)
+        .arg(DIALOG_FLAG)
+        .arg(if question { "yesno" } else { "error" })
+        .arg(title)
+        .arg(text)
+        .stdin(Stdio::null())
+        .status()
+        .map(|s| s.code() == Some(0))
+        .unwrap_or(false)
+}
+
+/// The child side of `ask`: Some(exit code) when this run is one (0 = yes / ok).
+pub fn dialog_child(args: &[String]) -> Option<i32> {
+    let [flag, kind, title, text] = args else { return None };
+    if flag != DIALOG_FLAG {
+        return None;
+    }
+    let d = rfd::MessageDialog::new().set_title(title.as_str()).set_description(text.as_str());
+    let answer = if kind == "yesno" {
+        d.set_buttons(rfd::MessageButtons::YesNo).show()
+    } else {
+        d.set_level(rfd::MessageLevel::Error).show()
+    };
+    Some(if matches!(answer, rfd::MessageDialogResult::Yes | rfd::MessageDialogResult::Ok) { 0 } else { 1 })
 }
 
 /// Runs an install hook: a PHP script of the app, with the app's environment.
