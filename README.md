@@ -84,7 +84,7 @@ dist/notes  =  [ phpxe-desktop launcher ][ zip: app/ + runtime/ (PHP) ][ length 
 
 One file for every phpxe-desktop app on this computer: `~/.config/phpxe-desktop/settings.json` (or `$PHPXE_SETTINGS`).
 **xe-control**, the control panel installed with phpxe-desktop, edits it; so does `phpxe-desktop settings`. An app reads
-it when it starts (apps built with phpxe-desktop 0.5.2 or later: each app carries the launcher it was built with).
+it when it starts (apps built with phpxe-desktop 0.5.3 or later: each app carries the launcher it was built with; 0.5.2 turns DMA-BUF off with NVIDIA's driver but has no settings file).
 
 | Setting | Values | What it does |
 |---|---|---|
