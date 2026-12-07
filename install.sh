@@ -8,23 +8,26 @@
 #    password through sudo; apt, dnf, pacman and zypper are known).
 # 2. The phpxe-desktop command: the release file for this computer, sha256-checked, installs itself in ~/.local/bin
 #    (on your PATH: added to ~/.profile, ~/.bashrc and ~/.zshrc when it isn't).
-# 3. xe-market, the app store for phpxe-desktop apps: checked against its publisher's keys, then added to your
-#    applications. Install more apps from there.
+# 3. xe-market, the app store for phpxe-desktop apps, and xe-control, phpxe-desktop's control panel (updates, settings
+#    for app windows, PHP): checked against their publisher's keys, then added to your applications. Install more apps
+#    from xe-market.
 # 4. With --dev (or yes when asked): what making apps needs: build tools and the -dev libraries, PHP and its extensions,
 #    Composer and Rust (rustup, for building phpxe-desktop itself).
 #
 # Options: --dev | --no-dev   tools for making apps (asked when there's a terminal, else no)
-#          --no-market        no xe-market
+#          --no-market        no xe-market (and no xe-control)
+#          --no-control       no xe-control
 #          --no-deps          don't install system packages (say what's missing instead)
 #          --version v0.3.0   that phpxe-desktop release instead of the latest
 #          --system           phpxe-desktop for everyone in /usr/local/bin (sudo)
 #          --yes              no questions (the defaults: no --dev)
-# Running it again is safe: it updates phpxe-desktop and xe-market and skips what's there.
+# Running it again is safe: it updates phpxe-desktop, xe-market and xe-control and skips what's there.
 set -euo pipefail
 
 repo=acidtumbleweed/phpxe-desktop
 market_repo=acidtumbleweed/xe-market
-# xe-market's publisher keys (main, backup): its download must be signed by one of them (or by a key one vouches for).
+control_repo=acidtumbleweed/xe-control
+# xe-market's and xe-control's publisher keys (main, backup): its download must be signed by one of them (or by a key one vouches for).
 # These are pinned in xe-market's own settings too, so it trusts its own updates from the same publisher.
 market_keys=(
   a691a0359ebc16447cc4d515aaae7cdacd975dac9879ca2dcb6aca55b680cb65  # main
@@ -34,6 +37,7 @@ market_keys=(
 tag=
 dev=ask
 market=yes
+control=yes
 deps=yes
 yes=no
 setup_args=()
@@ -42,11 +46,12 @@ while [ $# -gt 0 ]; do
         --dev) dev=yes; shift ;;
         --no-dev) dev=no; shift ;;
         --no-market) market=no; shift ;;
+        --no-control) control=no; shift ;;
         --no-deps) deps=no; shift ;;
         --version) tag=${2:?--version needs a value, e.g. v0.3.0}; [[ $tag == v* ]] || tag=v$tag; shift 2 ;;
         --system) setup_args+=(--system); shift ;;
         --yes|-y) yes=yes; shift ;;
-        -h|--help) sed -n '2,25p' "$0" 2>/dev/null | sed 's/^# \{0,1\}//' || echo "See https://github.com/$repo"; exit 0 ;;
+        -h|--help) sed -n '2,24p' "$0" 2>/dev/null | sed 's/^# \{0,1\}//' || echo "See https://github.com/$repo"; exit 0 ;;
         *) echo "Unknown option: $1 (--help lists them)" >&2; exit 2 ;;
     esac
 done
@@ -184,34 +189,40 @@ if [ "$bin" = "$HOME/.local/bin" ]; then
     [ -n "$added" ] && note "Added ~/.local/bin to your PATH in$added."
 fi
 
-# --- 3. xe-market --------------------------------------------------------------------------------------------------
+# --- 3. xe-market and xe-control ------------------------------------------------------------------------------------
+# One app from its repository's latest release, checked against the publisher's keys, installed for you.
+install_app() { # <label> <repo> <file prefix>
+    local label=$1 from=$2 name=$3-linux-$arch verified=no key
+    if ! fetch "$from" "$name"; then
+        note "$label has no release for $arch yet: skipped (run this again later)."
+        return 0
+    fi
+    if [ ${#market_keys[@]} -gt 0 ]; then
+        fetch "$from" "$name.sig" || die "$label's signature couldn't be downloaded: not installing it."
+        for key in "${market_keys[@]}"; do
+            if "$pxd" verify "$work/$name" --public "$key" >/dev/null 2>&1; then verified=yes; break; fi
+        done
+        [ "$verified" = yes ] || die "$label's download isn't signed by its publisher's keys: not installing it."
+        note "Signed by its publisher: checked."
+    elif fetch "$from" "$name.sha256"; then
+        (cd "$work" && sha256sum -c --quiet "$name.sha256") || die "$label's download doesn't match its checksum."
+        note "Checksum checked (this installer doesn't list the publisher's keys yet, so not its signature)."
+    fi
+    chmod +x "$work/$name"
+    "$work/$name" --install | sed 's/^/  /'
+}
 if [ "$market" = yes ]; then
-    bold "3. xe-market"
-    name=xe-market-linux-$arch
-    if ! fetch "$market_repo" "$name"; then
-        note "xe-market has no release for $arch yet: skipped (run this again later)."
-    else
-        verified=no
-        if [ ${#market_keys[@]} -gt 0 ]; then
-            fetch "$market_repo" "$name.sig" || die "xe-market's signature couldn't be downloaded: not installing it."
-            for key in "${market_keys[@]}"; do
-                if "$pxd" verify "$work/$name" --public "$key" >/dev/null 2>&1; then verified=yes; break; fi
-            done
-            [ "$verified" = yes ] || die "xe-market's download isn't signed by its publisher's keys: not installing it."
-            note "Signed by its publisher: checked."
-        elif fetch "$market_repo" "$name.sha256"; then
-            (cd "$work" && sha256sum -c --quiet "$name.sha256") || die "xe-market's download doesn't match its checksum."
-            note "Checksum checked (this installer doesn't list xe-market's keys yet, so not its signature)."
-        fi
-        chmod +x "$work/$name"
-        "$work/$name" --install | sed 's/^/  /'
-        # xe-market trusts its own updates from the keys this installer checked.
-        data=${XDG_DATA_HOME:-$HOME/.local/share}/com.acidtumbleweed.xemarket
-        if [ ${#market_keys[@]} -gt 0 ] && [ ! -e "$data/settings.json" ]; then
-            mkdir -p "$data"
-            keys_json=$(printf '"%s",' "${market_keys[@]}")
-            printf '{"keys": {"com.acidtumbleweed.xemarket": [%s]}}\n' "${keys_json%,}" > "$data/settings.json"
-        fi
+    bold "3. xe-market and xe-control"
+    install_app xe-market "$market_repo" xe-market
+    # xe-control: phpxe-desktop's control panel (updates, settings for app windows, PHP). Comes with xe-market, which
+    # keeps both up to date and never uninstalls them.
+    [ "$control" = yes ] && install_app xe-control "$control_repo" xe-control
+    # xe-market trusts its own and xe-control's updates from the keys this installer checked.
+    data=${XDG_DATA_HOME:-$HOME/.local/share}/com.acidtumbleweed.xemarket
+    if [ ${#market_keys[@]} -gt 0 ] && [ ! -e "$data/settings.json" ] && [ -e "$HOME/.local/bin/xe-market" ]; then
+        mkdir -p "$data"
+        keys_json=$(printf '"%s",' "${market_keys[@]}")
+        printf '{"keys": {"com.acidtumbleweed.xemarket": [%s], "com.acidtumbleweed.xecontrol": [%s]}}\n' "${keys_json%,}" "${keys_json%,}" > "$data/settings.json"
     fi
 fi
 
@@ -252,6 +263,9 @@ bold "Done."
 note "phpxe-desktop: $("$pxd" version 2>/dev/null || echo "$pxd")"
 if [ "$market" = yes ] && [ -e "$HOME/.local/bin/xe-market" ]; then
     note "Open xe-market from your applications menu (or run xe-market) to install apps."
+fi
+if [ "$market" = yes ] && [ "$control" = yes ] && [ -e "$HOME/.local/bin/xe-control" ]; then
+    note "xe-control (in your applications menu) updates phpxe-desktop and fixes app windows for your graphics driver."
 fi
 case ":$PATH:" in
     *":$bin:"*) ;;
