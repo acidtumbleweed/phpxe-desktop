@@ -144,7 +144,7 @@ An app is a folder with a `phpxe-desktop.json`:
 | `php.ini` | php.ini settings, passed as `-d`. |
 | `php.workers` | How many requests PHP answers at once (default 4). |
 | `php.port` | A fixed port (default: one derived from the id, the same every run while it's free, so the window's localStorage stays). |
-| `window.*` | `title` (default: the page's `<title>`), `width`, `height`, `minWidth`, `minHeight`, `resizable`, `fullscreen`, `maximized`, `decorations`, `icon` (PNG or SVG), `background` (`#rrggbb` while loading), `contextMenu` (the browser's right-click menu; text fields always keep theirs). |
+| `window.*` | `title` (default: the page's `<title>`), `width`, `height`, `minWidth`, `minHeight`, `resizable`, `fullscreen`, `maximized`, `decorations`, `icon` (PNG or SVG), `background` (`#rrggbb` while loading), `contextMenu` (the browser's right-click menu; text fields always keep theirs), `thirdPartyCookies` (let other sites' frames inside the app keep cookies; WebKitGTK refuses them by default, and some embedded players need them to play). |
 | `env` | Environment for PHP. Values may use `{data}`, `{cache}`, `{app}`, `{home}`, `{downloads}`, `{version}` and `{hash}` (the package's hash; empty while developing). |
 | `mounts` | URL prefixes served from folders outside the app, such as `{"/uploads": "{data}/uploads"}`. Only files inside them are served. |
 | `folders` | Folders to create before the app starts. |

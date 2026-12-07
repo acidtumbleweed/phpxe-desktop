@@ -124,6 +124,10 @@ pub struct WindowConfig {
     /// The browser's own right-click menu (Back, Reload, Inspect…). Text fields keep theirs either way.
     #[serde(default)]
     pub context_menu: bool,
+    /// Let other sites' frames inside the app keep their own cookies (WebKitGTK refuses third-party cookies by default;
+    /// embedded players from other sites can need them to play).
+    #[serde(default)]
+    pub third_party_cookies: bool,
     /// Colour shown while the first page loads ("#rrggbb").
     #[serde(default)]
     pub background: Option<String>,

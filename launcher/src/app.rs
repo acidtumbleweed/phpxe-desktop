@@ -328,6 +328,9 @@ impl App {
         let vbox = window.default_vbox().ok_or_else(|| anyhow!("the window has no room for a page"))?;
         let webview = builder.build_gtk(vbox).context("the page")?;
         watch_page(&webview);
+        if cfg.third_party_cookies {
+            allow_third_party_cookies(&webview);
+        }
         self.windows.insert(id, Win { window, webview, label: label.clone() });
         Ok(label)
     }
@@ -752,6 +755,16 @@ const CHECK_EVERY: Duration = Duration::from_secs(5);
 /// when it sends the page input); no answer for `HUNG_FOR`, or WebKit saying it stopped responding for that long =
 /// its process is ended; ended or crashed = the same address is loaded again in a new one, so the app comes back where
 /// it was.
+/// WebKitGTK accepts cookies only from the page's own site by default: a player from another site, framed in the app,
+/// then loses the cookie its video address is tied to. Manifest `window.thirdPartyCookies` turns that off.
+fn allow_third_party_cookies(webview: &WebView) {
+    use webkit2gtk::{CookieAcceptPolicy, CookieManagerExt, WebViewExt, WebsiteDataManagerExt};
+    use wry::WebViewExtUnix;
+    if let Some(cookies) = webview.webview().website_data_manager().and_then(|m| m.cookie_manager()) {
+        cookies.set_accept_policy(CookieAcceptPolicy::Always);
+    }
+}
+
 fn watch_page(webview: &WebView) {
     use std::cell::Cell;
     use std::rc::Rc;
