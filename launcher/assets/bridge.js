@@ -2,7 +2,9 @@
 // Each call is a promise: phpxe.dialog.open({filters: [{name: 'Text', extensions: ['txt']}]}).then(paths => ...).
 (() => {
   if (window.top !== window || window.phpxe || location.origin !== __ORIGIN__) return;
-  const label = __LABEL__, dev = __DEV__, contextMenu = __CONTEXT_MENU__;
+  // key: this window's secret. Every message carries it, so frames from other sites (which can reach the same
+  // message handler but never this script) can't send commands.
+  const key = __KEY__, label = __LABEL__, dev = __DEV__, contextMenu = __CONTEXT_MENU__;
   let next = 1;
   const waiting = new Map();
   Object.defineProperty(window, '__phpxe_reply', {
@@ -19,7 +21,7 @@
   const call = (cmd, args = {}) => new Promise((resolve, reject) => {
     const id = next++;
     waiting.set(id, { resolve, reject });
-    window.ipc.postMessage(JSON.stringify({ id, cmd, args }));
+    window.ipc.postMessage(JSON.stringify({ id, cmd, args, key }));
   });
   const win = (cmd) => (args = {}) => call('window.' + cmd, args);
   window.phpxe = Object.freeze({

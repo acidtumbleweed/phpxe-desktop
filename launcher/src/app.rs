@@ -56,6 +56,10 @@ struct Win {
     window: Window,
     webview: WebView,
     label: String,
+    /// This window's secret, known only to its bridge (bridge.js, injected into its top frame). Every page message must
+    /// carry it: WebKit hands the message handler to every frame, so a framed page from another site (an ad, a player)
+    /// could otherwise post commands, and the message only says which window it came from, not which frame.
+    key: String,
 }
 
 struct App {
@@ -186,6 +190,13 @@ impl App {
                     return;
                 }
                 let Ok(msg) = serde_json::from_str::<Value>(&body) else { return };
+                let Some(w) = self.windows.get(&window) else { return };
+                if msg["key"].as_str() != Some(w.key.as_str()) {
+                    if self.dev {
+                        eprintln!("ignored a message to window.phpxe from a frame without the window's key (a framed page?)");
+                    }
+                    return;
+                }
                 let id = msg["id"].as_u64().unwrap_or(0);
                 let cmd = msg["cmd"].as_str().unwrap_or("").to_string();
                 let args = msg.get("args").cloned().unwrap_or(json!({}));
@@ -294,7 +305,9 @@ impl App {
         let window = wb.build(target).context("the window")?;
         let id = window.id();
 
+        let key = crate::server::token();
         let bridge = BRIDGE
+            .replace("__KEY__", &json!(key).to_string())
             .replace("__ORIGIN__", &json!(self.origin).to_string())
             .replace("__LABEL__", &json!(label).to_string())
             .replace("__DEV__", if self.dev { "true" } else { "false" })
@@ -331,7 +344,7 @@ impl App {
         if cfg.third_party_cookies {
             allow_third_party_cookies(&webview);
         }
-        self.windows.insert(id, Win { window, webview, label: label.clone() });
+        self.windows.insert(id, Win { window, webview, label: label.clone(), key });
         Ok(label)
     }
 
@@ -750,11 +763,6 @@ pub fn activate_running(path: &Path, args: &[String]) -> bool {
 const HUNG_FOR: Duration = Duration::from_secs(15);
 const CHECK_EVERY: Duration = Duration::from_secs(5);
 
-/// A page whose process hangs (a media decoder that locked up, a script that never returns) or crashes would leave a
-/// dead window. The window asks the page for a trivial answer every `CHECK_EVERY` (WebKit itself only notices a hang
-/// when it sends the page input); no answer for `HUNG_FOR`, or WebKit saying it stopped responding for that long =
-/// its process is ended; ended or crashed = the same address is loaded again in a new one, so the app comes back where
-/// it was.
 /// WebKitGTK accepts cookies only from the page's own site by default: a player from another site, framed in the app,
 /// then loses the cookie its video address is tied to. Manifest `window.thirdPartyCookies` turns that off.
 fn allow_third_party_cookies(webview: &WebView) {
@@ -765,6 +773,11 @@ fn allow_third_party_cookies(webview: &WebView) {
     }
 }
 
+/// A page whose process hangs (a media decoder that locked up, a script that never returns) or crashes would leave a
+/// dead window. The window asks the page for a trivial answer every `CHECK_EVERY` (WebKit itself only notices a hang
+/// when it sends the page input); no answer for `HUNG_FOR`, or WebKit saying it stopped responding for that long =
+/// its process is ended; ended or crashed = the same address is loaded again in a new one, so the app comes back where
+/// it was.
 fn watch_page(webview: &WebView) {
     use std::cell::Cell;
     use std::rc::Rc;

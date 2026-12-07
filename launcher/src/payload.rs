@@ -128,8 +128,20 @@ pub fn unpack(p: &Payload, root: &Path) -> Result<PathBuf> {
     let mut zip = zip::ZipArchive::new(Slice::open(p)?).context("the app inside this file can't be read")?;
     extract(&mut zip, &tmp)?;
     fs::write(tmp.join(".complete"), &p.hash)?;
+    // Two starts at once both unpack: the first rename wins, and the other must never remove the folder the first is
+    // already running from. Only a half-made folder (no .complete: an unpack that died) is cleared first.
+    if target.join(".complete").exists() {
+        let _ = fs::remove_dir_all(&tmp);
+        return Ok(target);
+    }
     let _ = fs::remove_dir_all(&target);
-    fs::rename(&tmp, &target)?;
+    if let Err(e) = fs::rename(&tmp, &target) {
+        let _ = fs::remove_dir_all(&tmp);
+        if target.join(".complete").exists() {
+            return Ok(target);
+        }
+        return Err(e.into());
+    }
     // Earlier versions of this app: gone once a newer one is unpacked (unless still in use: then next time).
     if let Ok(entries) = fs::read_dir(root) {
         for e in entries.flatten() {

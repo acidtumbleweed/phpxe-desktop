@@ -75,7 +75,14 @@ if (!hash_equals($token, (string)($_COOKIE['phpxe_token'] ?? '')))
 
 require_once getenv('PHPXE_LIB');
 
-$serve = static function (string $file): bool {
+/*
+ * Sends a file. The webview asks again for every file on every page (Cache-Control: no-cache, so a changed file always
+ * shows), and an unchanged one is answered "304 Not Modified" with no body (its ETag and Last-Modified say which
+ * version it has). Range requests are answered too, so audio and video can seek and start without downloading
+ * everything. $sandboxed (mounted folders: what people or the app put there, not the app's code): HTML, SVG and XML
+ * open with scripts off, so a file someone saved can never act as the app's own pages.
+ */
+$serve = static function (string $file, bool $sandboxed = false): bool {
     $types = [
         'html' => 'text/html; charset=utf-8', 'htm' => 'text/html; charset=utf-8', 'css' => 'text/css', 'js' => 'text/javascript',
         'mjs' => 'text/javascript', 'json' => 'application/json', 'svg' => 'image/svg+xml', 'png' => 'image/png', 'jpg' => 'image/jpeg',
@@ -83,12 +90,73 @@ $serve = static function (string $file): bool {
         'woff' => 'font/woff', 'woff2' => 'font/woff2', 'ttf' => 'font/ttf', 'otf' => 'font/otf', 'mp3' => 'audio/mpeg',
         'ogg' => 'audio/ogg', 'wav' => 'audio/wav', 'mp4' => 'video/mp4', 'webm' => 'video/webm', 'pdf' => 'application/pdf',
         'txt' => 'text/plain; charset=utf-8', 'wasm' => 'application/wasm', 'xml' => 'application/xml', 'zip' => 'application/zip',
+        'm4a' => 'audio/mp4', 'flac' => 'audio/flac', 'opus' => 'audio/ogg', 'mov' => 'video/quicktime', 'map' => 'application/json',
     ];
     $ext = strtolower(pathinfo($file, PATHINFO_EXTENSION));
-    header('Content-Type: ' . ($types[$ext] ?? (function_exists('mime_content_type') ? (@mime_content_type($file) ?: 'application/octet-stream') : 'application/octet-stream')));
-    header('Content-Length: ' . filesize($file));
+    $type = $types[$ext] ?? (function_exists('mime_content_type') ? (@mime_content_type($file) ?: 'application/octet-stream') : 'application/octet-stream');
+    $size = (int)filesize($file);
+    $mtime = (int)filemtime($file);
+    $etag = '"' . dechex($mtime) . '-' . dechex($size) . '"';
+
+    header('Content-Type: ' . $type);
+    header('X-Content-Type-Options: nosniff');
     header('Cache-Control: no-cache');
-    readfile($file);
+    header('ETag: ' . $etag);
+    header('Last-Modified: ' . gmdate('D, d M Y H:i:s', $mtime) . ' GMT');
+    header('Accept-Ranges: bytes');
+    if ($sandboxed && preg_match('~^(text/html|image/svg|application/xml|text/xml|application/xhtml)~', $type))
+        header('Content-Security-Policy: sandbox');
+
+    $match = $_SERVER['HTTP_IF_NONE_MATCH'] ?? null;
+    $since = isset($_SERVER['HTTP_IF_MODIFIED_SINCE']) ? strtotime($_SERVER['HTTP_IF_MODIFIED_SINCE']) : false;
+    if (($match !== null && in_array($etag, array_map('trim', explode(',', $match)), true)) || ($match === null && $since !== false && $since >= $mtime))
+    {
+        http_response_code(304);
+        return true;
+    }
+
+    // One range ("bytes=0-", "bytes=500-999", "bytes=-500"); several ranges, or one past the end, get the whole file
+    // or a 416, as HTTP says.
+    $from = 0;
+    $to = $size - 1;
+    $range = $_SERVER['HTTP_RANGE'] ?? '';
+    if ($range !== '' && preg_match('/^bytes=(\d*)-(\d*)$/', trim($range), $m) && ($m[1] !== '' || $m[2] !== '')
+        && (!isset($_SERVER['HTTP_IF_RANGE']) || $_SERVER['HTTP_IF_RANGE'] === $etag))
+    {
+        if ($m[1] === '')
+            $from = max(0, $size - (int)$m[2]);
+        else
+        {
+            $from = (int)$m[1];
+            $to = $m[2] === '' ? $size - 1 : min((int)$m[2], $size - 1);
+        }
+        if ($from >= $size || $from > $to)
+        {
+            http_response_code(416);
+            header("Content-Range: bytes */$size");
+            return true;
+        }
+        http_response_code(206);
+        header("Content-Range: bytes $from-$to/$size");
+    }
+    header('Content-Length: ' . ($to - $from + 1));
+    if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'HEAD' || $size === 0)
+        return true;
+
+    if ($from === 0 && $to === $size - 1)
+        readfile($file);
+    else
+    {
+        $in = fopen($file, 'rb');
+        fseek($in, $from);
+        $left = $to - $from + 1;
+        while ($left > 0 && !feof($in) && ($chunk = fread($in, min(1 << 16, $left))) !== false && $chunk !== '')
+        {
+            echo $chunk;
+            $left -= strlen($chunk);
+        }
+        fclose($in);
+    }
     return true;
 };
 
@@ -105,7 +173,7 @@ foreach ((array)json_decode((string)getenv('PHPXE_MOUNTS'), true) as $prefix => 
         http_response_code(404);
         return true;
     }
-    return $serve($file);
+    return $serve($file, true);
 }
 
 // The docroot's own files (not its PHP: that's the app's to run).
@@ -115,13 +183,14 @@ if (str_starts_with($docroot, 'phar://'))
     // A packed app: realpath() knows nothing of phars, so no segment may be "." or "..".
     $clean = !preg_match('~(^|/)\.{1,2}(/|$)|\\\\|\x00~', $path);
     $file = $clean ? $docroot . $path : false;
-    if ($file !== false && $path !== '/' && is_file($file) && !preg_match('/\.php\d?$/i', $file))
+    if ($file !== false && $path !== '/' && is_file($file) && !preg_match('/\.(php\d?|phtml|phar)$/i', $file) && !preg_match('~(^|/)\.(?!well-known/)~', $path))
         return $serve($file);
 }
 else
 {
-    $file = realpath($docroot . $path);
-    if ($file !== false && is_file($file) && str_starts_with($file, realpath($docroot) . DIRECTORY_SEPARATOR) && !preg_match('/\.php\d?$/i', $file))
+    // A hidden file or folder (.env, .git/…) is never served as a file: it goes to the entry like any other path.
+    $file = preg_match('~(^|/)\.(?!well-known/)~', $path) ? false : realpath($docroot . $path);
+    if ($file !== false && is_file($file) && str_starts_with($file, realpath($docroot) . DIRECTORY_SEPARATOR) && !preg_match('/\.(php\d?|phtml|phar)$/i', $file))
         return $serve($file);
 }
 
@@ -131,6 +200,6 @@ $_SERVER['SCRIPT_FILENAME'] = $entry;
 $_SERVER['SCRIPT_NAME'] = $_SERVER['PHP_SELF'] = '/' . basename($entry);
 if (!str_starts_with($entry, 'phar://'))
     chdir(dirname($entry)); // a packed app keeps the folder it was started in (PHP can't chdir into a phar)
-unset($token, $host, $given, $query, $serve, $prefix, $folder, $base, $file, $docroot, $clean);
+unset($token, $host, $given, $query, $serve, $prefix, $folder, $base, $file, $docroot, $clean, $types);
 $phpxeResult = require $entry;
 return $phpxeResult === false ? false : true;

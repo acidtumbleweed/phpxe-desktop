@@ -11,7 +11,8 @@ webview: WebKitGTK 4.1 on Linux) + PHP's built-in server + a PHP library (php/sr
   there + `check()` if it can be wrong + the README table (+ `examples/hello` if the template should show it).
   Placeholders in env/mounts/folders = `Places::expand` ({data} {cache} {app} {home} {downloads} {version} {hash}).
 - **Unpacking**: `~/.cache/<id>/versions/<hash16>/` once (`.complete`), `.running` pids keep a version folder from being
-  removed by a newer one. Never write into it at run time: data = `{data}` (~/.local/share/<id>), cache = `{cache}`.
+  removed by a newer one; two starts at once each unpack into a tmp folder and the loser keeps the winner's (never
+  remove a complete folder in `unpack`: another copy may be running from it). Never write into it at run time: data = `{data}` (~/.local/share/<id>), cache = `{cache}`.
 - **PHP**: bundled = `runtime/` (`runtime::bundled`: `-n`, or `-c php.ini -d extension_dir=ext` + `PHP_INI_SCAN_DIR=`
   + `LD_LIBRARY_PATH=lib` for packed ones); system = `runtimes.json` (user over /etc, or `$PHPXE_RUNTIMES`; default
   first, else newest that fits; probes cached in ~/.cache/phpxe-desktop/probes.json). Requirements = `Php::problems`
@@ -21,13 +22,17 @@ webview: WebKitGTK 4.1 on Linux) + PHP's built-in server + a PHP library (php/sr
   `runtimes` release).
 - **Server** (`server.rs`): `php -S 127.0.0.1:<port> -t docroot router.php`, own process group + PDEATHSIG, port
   stable per id (`stable_port`) so the webview's storage stays, workers 4. `assets/router.php`: Host check, token
-  (`?__phpxe=` → HttpOnly cookie → 303), mounts (realpath inside), docroot files (never .php), else the entry. It
+  (`?__phpxe=` → HttpOnly cookie → 303), mounts (realpath inside; html/svg/xml get `CSP: sandbox`), docroot files
+  (never .php, never a hidden segment but .well-known/), else the entry. `$serve` = ETag/Last-Modified → 304, one
+  Range → 206 (416), HEAD, nosniff. It
   loads `Desktop.php` (copied to `{cache}/run/` by `support_files`). Env for PHP = `server::environment` (PHPXE_*).
 - **Windows** (`app.rs`): tao event loop with `UserEvent`s; each window a wry WebView (`build_gtk` into
   `default_vbox`), one `WebContext` (data in `{cache}/webview`). **Hung pages restart** (`watch_page`, the webkit2gtk
   crate for the WebKitGTK calls): a `run_javascript("0")` check every `CHECK_EVERY`, unanswered for `HUNG_FOR` (or
   WebKit's own is-web-process-responsive false that long) = `terminate_web_process`; web-process-terminated = `reload`. **Settings for app windows** (`settings.rs`, ~/.config/phpxe-desktop/settings.json or $PHPXE_SETTINGS; edited by xe-control through `settings set/env`): `apply()` in main before any thread, only for an app or `run`; options dmabuf (auto = off with NVIDIA's driver: black/frozen video windows), compositing, hardwareVideo (GST ranks), backend, `env` (only `ENV_PREFIXES`); a variable already in the environment wins; `applied()` names are removed from PHP's environment (server.rs) so its children see the computer's own. A new option = a field + a `plan()` branch + `command` set + README table + xe-control. `info --json` = what xe-control shows (keep its keys stable). Page → `window.phpxe` (`assets/bridge.js`, injected
-  only on the app's origin) → ipc → `App::command`. PHP → control socket (`launch::control_path`: in
+  only on the app's origin, top frame) → ipc → `App::command`. WebKit gives the ipc handler to EVERY frame, so each
+  window has a `key` (`Win.key`, put into bridge.js as `__KEY__`) and a message without it is dropped: a new bridge
+  call must go through `call()` (which sends `key`). PHP → control socket (`launch::control_path`: in
   $XDG_RUNTIME_DIR, 0600, short name; JSON lines with the run's token; `app.activate` without one = a second start)
   → the same `App::command` with `trusted = true`. **A new command** = a branch in `App::command` + bridge.js (if
   pages get it) + `Desktop.php` (if PHP gets it) + README tables + the e2e app. Pages may never open files/programs

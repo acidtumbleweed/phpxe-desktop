@@ -35,6 +35,7 @@ if ($path === '/php') {
     fwrite($bad, json_encode(['token' => 'wrong', 'cmd' => 'app.info']) . "\n");
     $r['wrongToken'] = json_decode(fgets($bad), true)['error'] ?? null;
     file_put_contents(Desktop::DataDir('files') . '/hello.txt', 'mounted');
+    file_put_contents(Desktop::DataDir('files') . '/page.html', '<script>parent.postMessage("ran", "*")</script>');
     $add('php', $r);
     header('Content-Type: application/json');
     exit(json_encode($r));
@@ -58,6 +59,19 @@ if ($path === '/second') {
   r.query = location.search;
   await t('info', () => phpxe.app.info().then(i => ({id: i.id, dev: i.dev, hasData: !!i.data})));
   await t('clipboard', async () => { await phpxe.clipboard.write('from js'); return phpxe.clipboard.read(); });
+  // A frame (here a sandboxed one: another origin) reaches the same message handler, but without the window's key
+  // its command is ignored: the clipboard keeps what the page wrote.
+  await t('framedCall', async () => {
+    const f = document.createElement('iframe');
+    f.setAttribute('sandbox', 'allow-scripts');
+    f.srcdoc = '<script>try { window.webkit.messageHandlers.ipc.postMessage(JSON.stringify({id: 1, cmd: "clipboard.write", args: {text: "from a frame"}})); } catch (e) {}<\/script>';
+    document.body.append(f);
+    await new Promise(ok => setTimeout(ok, 500));
+    window.webkit.messageHandlers.ipc.postMessage(JSON.stringify({id: 2, cmd: 'clipboard.write', args: {text: 'without the key'}}));
+    await new Promise(ok => setTimeout(ok, 300));
+    f.remove();
+    return phpxe.clipboard.read();
+  });
   let got = null;
   phpxe.on('hello', d => { got = d; });
   await t('php', () => fetch('/php').then(x => x.json()).then(x => x.windows));
@@ -68,6 +82,9 @@ if ($path === '/second') {
   await t('devtools', () => phpxe.window.devtools().then(() => 'opened'));
   await t('openOther', () => phpxe.window.open('https://example.com/'));
   await t('mount', () => fetch('/files/hello.txt').then(x => x.text()));
+  await t('mountRange', () => fetch('/files/hello.txt', {headers: {Range: 'bytes=1-3'}}).then(async x => x.status + ' ' + await x.text()));
+  await t('mountHtml', () => fetch('/files/page.html').then(x => x.headers.get('content-security-policy')));
+  await t('dotFile', () => fetch('/.hidden').then(x => x.text()).then(x => x.trim() === 'not served' ? 'LEAKED' : 'not a file'));
   await t('mountEscape', () => fetch('/files/..%2f..%2f..%2fetc/passwd').then(x => x.status));
   await t('phpSource', () => fetch('/index.php').then(x => x.text()).then(x => x.includes(['$add', '= function'].join(' ')) ? 'LEAKED' : 'run'));
   await t('second', () => phpxe.window.open('/second', {label: 'two', width: 400, height: 300}));
