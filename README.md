@@ -73,12 +73,37 @@ dist/notes  =  [ phpxe-desktop launcher ][ zip: app/ + runtime/ (PHP) ][ length 
   (a trivial script), and when it hasn't for 15 seconds (a video decoder that locked up, a script that never returns),
   or its process crashed or ran out of memory, the page's process is restarted and the same address loaded again.
   The launcher prints why on its output.
-- With NVIDIA's own driver loaded (laptops with Intel + NVIDIA too), WebKitGTK's DMA-BUF renderer can leave a window
-  black or frozen during video while the page keeps running, so the launcher sets `WEBKIT_DISABLE_DMABUF_RENDERER=1`
-  for itself unless you've set it (`=0` keeps the DMA-BUF renderer).
+- Every app reads this computer's **settings for app windows** first thing (next section): graphics and video
+  workarounds such as WebKit's DMA-BUF renderer, which is off by default where NVIDIA's own driver is loaded (it can
+  leave a window black or frozen during video while the page keeps running).
 - Closing the last window stops PHP. PHP also stops when the launcher dies (`PR_SET_PDEATHSIG`).
 - A second start of an installed app (for example, opening a file from the file manager) goes to the running copy,
   which shows its window or opens the file.
+
+## Settings for app windows
+
+One file for every phpxe-desktop app on this computer: `~/.config/phpxe-desktop/settings.json` (or `$PHPXE_SETTINGS`).
+**xe-control**, the control panel installed with phpxe-desktop, edits it; so does `phpxe-desktop settings`. An app reads
+it when it starts (apps built with phpxe-desktop 0.5.2 or later: each app carries the launcher it was built with).
+
+| Setting | Values | What it does |
+|---|---|---|
+| `dmabuf` | `auto` (default), `on`, `off` | WebKit's DMA-BUF renderer. auto = off where NVIDIA's own driver is loaded (black or frozen video windows); off = `WEBKIT_DISABLE_DMABUF_RENDERER=1`. |
+| `compositing` | `auto`, `on`, `off` | off = `WEBKIT_DISABLE_COMPOSITING_MODE=1` (blank windows with some drivers and in virtual machines). |
+| `hardwareVideo` | `auto`, `on`, `off` | off = GStreamer never picks the graphics card's video decoders (VA-API, NVDEC, V4L2): software decoding, when a decoder hangs. |
+| `backend` | `""` (the desktop's), `x11`, `wayland` | `GDK_BACKEND`. |
+| `env` | `{"NAME": "value"}` | More variables for app windows: only names starting `WEBKIT_ GST_ GDK_ GTK_ GSK_ LIBGL_ MESA_ __GL_ __NV_ __EGL_ LIBVA_ VDPAU_` (never the loader's, `PATH` or `PHPXE_*`: the file reaches every app). |
+
+Your own environment always wins: a variable already set (a terminal's `WEBKIT_DISABLE_DMABUF_RENDERER=0 my-app`) is
+never changed. The variables are for the window: the app's PHP, and the programs it starts, don't get them.
+
+```bash
+phpxe-desktop settings                      # what's set, and what an app would set on this computer
+phpxe-desktop settings set dmabuf off       # dmabuf | compositing | hardwareVideo: auto | on | off; backend: auto | x11 | wayland
+phpxe-desktop settings env GST_DEBUG 2      # one of your own (no value = remove it)
+phpxe-desktop settings reset
+phpxe-desktop info --json                   # version, settings and PHP runtimes in one answer (what xe-control reads)
+```
 
 ## An app
 
@@ -423,7 +448,8 @@ doctor` checks it all.
 | Path | |
 |---|---|
 | `launcher/src/main.rs` | App or tool: a payload at the end of its own file decides. |
-| `launcher/src/cli.rs` | `new`, `run` (watch + reload), `build`, `inspect`, `runtime`, `doctor`. |
+| `launcher/src/cli.rs` | `new`, `run` (watch + reload), `build`, `inspect`, `runtime`, `doctor`, `info`. |
+| `launcher/src/settings.rs` | Settings for app windows (settings.json): applied first thing in every app, `settings`. |
 | `launcher/src/manifest.rs` | `phpxe-desktop.json` and the app's places (`{data}` …). |
 | `launcher/src/payload.rs` | The single file: trailer, unpacking into the cache by hash. |
 | `launcher/src/package.rs`, `assets/protect.php` | Building: excludes, the zip, which runtime to bundle, strip/pack. |

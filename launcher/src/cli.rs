@@ -62,8 +62,13 @@ PHP
   phpxe-desktop runtime import <file.tar.gz|folder> [--name n]
                                        A PHP to bundle, e.g. a static build
   phpxe-desktop runtime fetch [8.3]    Download the static PHP built by this project
+  phpxe-desktop runtime info <name>    php -i of a runtime, run as apps run it
 
   phpxe-desktop doctor [folder]  Is everything in place?
+  phpxe-desktop settings [--json] | set <name> <value> | env <NAME> [value] | reset
+                                 Settings for every app's window: dmabuf, compositing, hardwareVideo
+                                 (auto|on|off), backend (auto|x11|wayland), graphics/media variables
+  phpxe-desktop info --json      Version, settings and PHP runtimes, for programs (xe-control)
   phpxe-desktop version
 
 This tool
@@ -96,6 +101,8 @@ pub fn main(args: Vec<String>) -> Result<()> {
         ["sign", rest @ ..] => sign_cmd(rest)?,
         ["verify", rest @ ..] => verify_cmd(rest)?,
         ["doctor", rest @ ..] => doctor(rest)?,
+        ["settings", rest @ ..] => crate::settings::command(rest)?,
+        ["info", rest @ ..] => info(rest)?,
         [other, ..] => bail!("there's no command \"{other}\"\n\n{HELP}"),
     }
     Ok(())
@@ -611,6 +618,14 @@ fn runtime_cmd(args: &[&str]) -> Result<()> {
                 bail!("there's no runtime \"{name}\"");
             }
         }
+        ["info", name] => {
+            // `php -i` of a runtime, run the way apps run it (its own ini and libraries): xe-control's PHP info.
+            let php = runtime_by_name(name)?;
+            let status = php.command().arg("-i").status().context("couldn't run it")?;
+            if !status.success() {
+                bail!("php -i ended with {status}");
+            }
+        }
         ["detect"] => {
             let mut c = runtime::read_config(&config_path)?;
             let known: Vec<PathBuf> = c.runtimes.values().filter_map(|r| fs::canonicalize(&r.php).ok()).collect();
@@ -696,7 +711,7 @@ fn runtime_cmd(args: &[&str]) -> Result<()> {
             copy_dir(&root, &to)?;
             println!("Imported PHP {} as \"{name}\" in {}.", info.version, to.display());
         }
-        _ => bail!("phpxe-desktop runtime list | add <php> | default <name> | remove <name> | detect | pack [php] | import <file> | fetch [8.3]"),
+        _ => bail!("phpxe-desktop runtime list | add <php> | default <name> | remove <name> | info <name> | detect | pack [php] | import <file> | fetch [8.3]"),
     }
     Ok(())
 }
@@ -753,13 +768,85 @@ fn dir_size(dir: &Path) -> u64 {
 
 // endregion
 
+/// A runtime by name: one of this computer's (runtimes.json), else one stored to bundle.
+fn runtime_by_name(name: &str) -> Result<runtime::Php> {
+    for (n, php) in runtime::system_candidates()? {
+        if n == name {
+            return php;
+        }
+    }
+    for (n, dir, _) in package::stored() {
+        if n == name {
+            return runtime::bundled(&dir);
+        }
+    }
+    bail!("there's no runtime \"{name}\" (phpxe-desktop runtime list)")
+}
+
+// region info
+
+/// `phpxe-desktop info --json`: everything xe-control (the control panel) shows, in one call.
+fn info(args: &[&str]) -> Result<()> {
+    if args != ["--json"] {
+        bail!("phpxe-desktop info --json");
+    }
+    let config = runtime::merged_config()?;
+    let system: Vec<serde_json::Value> = runtime::system_candidates()?
+        .into_iter()
+        .map(|(name, php)| match php {
+            Ok(p) => serde_json::json!({ "name": name, "ok": true, "version": p.version, "binary": p.binary, "extensions": p.extensions,
+                "default": config.default.as_deref() == Some(name.as_str()) }),
+            Err(e) => serde_json::json!({ "name": name, "ok": false, "error": format!("{e:#}") }),
+        })
+        .collect();
+    let stored: Vec<serde_json::Value> = package::stored()
+        .into_iter()
+        .map(|(name, dir, i)| serde_json::json!({ "name": name, "version": i.version, "kind": i.kind, "target": i.target,
+            "extensions": i.extensions, "bytes": dir_size(&dir), "folder": dir }))
+        .collect();
+    let webkit = webkit_found();
+    let exe = std::env::current_exe().ok();
+    let installed: Vec<PathBuf> = [crate::setup::bin_dir(false).ok(), crate::setup::bin_dir(true).ok()]
+        .into_iter()
+        .flatten()
+        .map(|d| d.join("phpxe-desktop"))
+        .filter(|p| p.exists())
+        .collect();
+    let out = serde_json::json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "target": pack::target(),
+        "file": exe,
+        "installed": installed,
+        "webkit": webkit,
+        "display": std::env::var("DISPLAY").is_ok() || std::env::var("WAYLAND_DISPLAY").is_ok(),
+        "settings": crate::settings::json(&crate::settings::path())?,
+        "runtimes": { "configFiles": runtime::config_paths(), "system": system, "stored": stored, "store": package::store() },
+    });
+    println!("{}", serde_json::to_string_pretty(&out)?);
+    Ok(())
+}
+
+// endregion
+
 // region doctor
+
+/// WebKitGTK 4.1 in the linker's cache. ldconfig lives in /sbin, often not on a user's PATH (or an app's); nothing
+/// on stderr, so `info --json` stays plain JSON.
+fn webkit_found() -> bool {
+    Command::new("sh")
+        .arg("-c")
+        .arg("PATH=\"$PATH:/sbin:/usr/sbin\" ldconfig -p 2>/dev/null | grep -q libwebkit2gtk-4.1")
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
 
 fn doctor(args: &[&str]) -> Result<()> {
     let (pos, _) = parse(args, &[])?;
     let ok = |b: bool| if b { "ok " } else { "!! " };
     println!("phpxe-desktop {} ({})", env!("CARGO_PKG_VERSION"), pack::target());
-    let webkit = Command::new("sh").arg("-c").arg("ldconfig -p | grep -q libwebkit2gtk-4.1").status().map(|s| s.success()).unwrap_or(false);
+    let webkit = webkit_found();
     println!("{}WebKitGTK 4.1{}", ok(webkit), if webkit { "" } else { ": sudo apt install libwebkit2gtk-4.1-0" });
     let display = std::env::var("DISPLAY").is_ok() || std::env::var("WAYLAND_DISPLAY").is_ok();
     println!("{}a display{}", ok(display), if display { "" } else { " (no DISPLAY or WAYLAND_DISPLAY: windows can't open here)" });

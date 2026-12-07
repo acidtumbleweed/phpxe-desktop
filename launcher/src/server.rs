@@ -220,6 +220,9 @@ pub fn start(php: &Php, m: &Manifest, places: &Places, opts: &Options) -> Result
         let docroot = if places.app.join(&m.docroot).is_dir() { places.app.join(&m.docroot) } else { places.app.clone() };
         c.arg("-S").arg(format!("127.0.0.1:{port}")).arg("-t").arg(docroot).arg(&router);
         c.current_dir(&places.app);
+        for k in crate::settings::applied() {
+            c.env_remove(k);
+        }
         for (k, v) in environment(m, places, &token, opts) {
             c.env(k, v);
         }
