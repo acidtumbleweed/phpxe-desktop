@@ -73,6 +73,9 @@ dist/notes  =  [ phpxe-desktop launcher ][ zip: app/ + runtime/ (PHP) ][ length 
   (a trivial script), and when it hasn't for 15 seconds (a video decoder that locked up, a script that never returns),
   or its process crashed or ran out of memory, the page's process is restarted and the same address loaded again.
   The launcher prints why on its output.
+- With NVIDIA's own driver loaded (laptops with Intel + NVIDIA too), WebKitGTK's DMA-BUF renderer can leave a window
+  black or frozen during video while the page keeps running, so the launcher sets `WEBKIT_DISABLE_DMABUF_RENDERER=1`
+  for itself unless you've set it (`=0` keeps the DMA-BUF renderer).
 - Closing the last window stops PHP. PHP also stops when the launcher dies (`PR_SET_PDEATHSIG`).
 - A second start of an installed app (for example, opening a file from the file manager) goes to the running copy,
   which shows its window or opens the file.

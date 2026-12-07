@@ -23,7 +23,22 @@ mod sign;
 mod tray;
 mod version;
 
+/// WebKitGTK's DMA-BUF renderer with NVIDIA's own driver (laptops with Intel + NVIDIA included) leaves windows black
+/// or frozen after a while of video, while the page itself keeps running: with that driver loaded, WebKit is told to
+/// use its older shared-memory path, unless WEBKIT_DISABLE_DMABUF_RENDERER is already set (0 keeps the new one).
+/// Set here, first thing, while this process has no other threads.
+#[cfg(all(feature = "gui", target_os = "linux"))]
+fn webkit_quirks() {
+    let nvidia = std::path::Path::new("/sys/module/nvidia").exists() || std::path::Path::new("/proc/driver/nvidia").exists();
+    if nvidia && std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
+        // SAFETY: no other thread has started yet.
+        unsafe { std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1") };
+    }
+}
+
 fn main() {
+    #[cfg(all(feature = "gui", target_os = "linux"))]
+    webkit_quirks();
     let args: Vec<String> = std::env::args().skip(1).collect();
     // A dialog asked for by this same program before its window opens (install::ask), in a process of its own.
     if let Some(code) = install::dialog_child(&args) {
