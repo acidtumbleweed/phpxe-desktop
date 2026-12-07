@@ -24,7 +24,9 @@ webview: WebKitGTK 4.1 on Linux) + PHP's built-in server + a PHP library (php/sr
   (`?__phpxe=` → HttpOnly cookie → 303), mounts (realpath inside), docroot files (never .php), else the entry. It
   loads `Desktop.php` (copied to `{cache}/run/` by `support_files`). Env for PHP = `server::environment` (PHPXE_*).
 - **Windows** (`app.rs`): tao event loop with `UserEvent`s; each window a wry WebView (`build_gtk` into
-  `default_vbox`), one `WebContext` (data in `{cache}/webview`). Page → `window.phpxe` (`assets/bridge.js`, injected
+  `default_vbox`), one `WebContext` (data in `{cache}/webview`). **Hung pages restart** (`watch_page`, the webkit2gtk
+  crate for the WebKitGTK calls): a `run_javascript("0")` check every `CHECK_EVERY`, unanswered for `HUNG_FOR` (or
+  WebKit's own is-web-process-responsive false that long) = `terminate_web_process`; web-process-terminated = `reload`. Page → `window.phpxe` (`assets/bridge.js`, injected
   only on the app's origin) → ipc → `App::command`. PHP → control socket (`launch::control_path`: in
   $XDG_RUNTIME_DIR, 0600, short name; JSON lines with the run's token; `app.activate` without one = a second start)
   → the same `App::command` with `trusted = true`. **A new command** = a branch in `App::command` + bridge.js (if

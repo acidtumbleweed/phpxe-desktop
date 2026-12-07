@@ -22,13 +22,15 @@ serde_json = "1.0.154"
 sha2 = "0.11.3"
 tao = { version = "0.38.0", optional = true }
 wry = { version = "0.58.2", features = ["devtools"], optional = true }
+# The page's own process (WebKitGTK, the one wry uses): the window restarts a page that hangs or crashes.
+webkit2gtk = { version = "3.1", features = ["v2_34"], optional = true }
 zip = "9.9.0"
 
 [features]
 # Windows (tao + wry + GTK). Without it (--no-default-features) = the console launcher: no GTK/WebKit, for console
 # apps (manifest "kind": "console"); `build` puts it in front of their payload.
 default = ["gui"]
-gui = ["dep:arboard", "dep:gtk", "dep:notify-rust", "dep:open", "dep:rfd", "dep:tao", "dep:wry"]
+gui = ["dep:arboard", "dep:gtk", "dep:notify-rust", "dep:open", "dep:rfd", "dep:tao", "dep:webkit2gtk", "dep:wry"]
 
 [profile.release]
 opt-level = "s"

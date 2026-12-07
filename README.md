@@ -69,6 +69,10 @@ dist/notes  =  [ phpxe-desktop launcher ][ zip: app/ + runtime/ (PHP) ][ length 
 - PHP runs the app's front controller (`entry`) for every request that isn't a file under `docroot`. PHP files are
   never served as text.
 - The app keeps lasting things in `~/.local/share/<id>` and rebuildable things in `~/.cache/<id>`.
+- A page that hangs or crashes comes back by itself: the window checks every 5 seconds that the page still answers
+  (a trivial script), and when it hasn't for 15 seconds (a video decoder that locked up, a script that never returns),
+  or its process crashed or ran out of memory, the page's process is restarted and the same address loaded again.
+  The launcher prints why on its output.
 - Closing the last window stops PHP. PHP also stops when the launcher dies (`PR_SET_PDEATHSIG`).
 - A second start of an installed app (for example, opening a file from the file manager) goes to the running copy,
   which shows its window or opens the file.

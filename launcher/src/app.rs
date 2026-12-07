@@ -327,6 +327,7 @@ impl App {
             });
         let vbox = window.default_vbox().ok_or_else(|| anyhow!("the window has no room for a page"))?;
         let webview = builder.build_gtk(vbox).context("the page")?;
+        watch_page(&webview);
         self.windows.insert(id, Win { window, webview, label: label.clone() });
         Ok(label)
     }
@@ -739,3 +740,67 @@ pub fn activate_running(path: &Path, args: &[String]) -> bool {
 }
 
 // endregion
+
+
+/// How long a page may take to answer the window's check (a trivial script, sent every `CHECK_EVERY`) before its
+/// process is restarted. A page busy that long is stuck as far as anyone using it can tell.
+const HUNG_FOR: Duration = Duration::from_secs(15);
+const CHECK_EVERY: Duration = Duration::from_secs(5);
+
+/// A page whose process hangs (a media decoder that locked up, a script that never returns) or crashes would leave a
+/// dead window. The window asks the page for a trivial answer every `CHECK_EVERY` (WebKit itself only notices a hang
+/// when it sends the page input); no answer for `HUNG_FOR`, or WebKit saying it stopped responding for that long =
+/// its process is ended; ended or crashed = the same address is loaded again in a new one, so the app comes back where
+/// it was.
+fn watch_page(webview: &WebView) {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    use gtk::glib::clone::Downgrade;
+    use webkit2gtk::{WebProcessTerminationReason, WebViewExt};
+    use wry::WebViewExtUnix;
+    let view = webview.webview();
+    let restart = |v: &webkit2gtk::WebView, why: &str| {
+        eprintln!("the page {why}: restarting it");
+        v.terminate_web_process();
+    };
+    view.connect_is_web_process_responsive_notify(move |v| {
+        if v.is_web_process_responsive() {
+            return;
+        }
+        let v = v.clone();
+        gtk::glib::timeout_add_local_once(HUNG_FOR, move || {
+            if !v.is_web_process_responsive() {
+                restart(&v, "stopped responding");
+            }
+        });
+    });
+    // When the check now waiting was sent (None = none waiting).
+    let asked: Rc<Cell<Option<Instant>>> = Rc::new(Cell::new(None));
+    let weak = view.downgrade();
+    gtk::glib::timeout_add_local(CHECK_EVERY, move || {
+        let Some(v) = weak.upgrade() else { return gtk::glib::ControlFlow::Break };
+        match asked.get() {
+            Some(at) if at.elapsed() >= HUNG_FOR => {
+                asked.set(None);
+                restart(&v, "didn't answer for 15 seconds");
+            }
+            Some(_) => {}
+            None if !v.is_loading() => {
+                asked.set(Some(Instant::now()));
+                let a = asked.clone();
+                v.run_javascript("0", None::<&gtk::gio::Cancellable>, move |_| a.set(None));
+            }
+            None => {}
+        }
+        gtk::glib::ControlFlow::Continue
+    });
+    view.connect_web_process_terminated(|v, why| {
+        eprintln!("the page's process ended ({}): loading it again", match why {
+            WebProcessTerminationReason::Crashed => "crashed",
+            WebProcessTerminationReason::ExceededMemoryLimit => "out of memory",
+            WebProcessTerminationReason::TerminatedByApi => "restarted",
+            _ => "unknown",
+        });
+        v.reload();
+    });
+}
