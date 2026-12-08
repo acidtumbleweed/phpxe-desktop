@@ -1,0 +1,8 @@
+{
+    "id": "dev.phpxe.e2epage",
+    "name": "phpxe-desktop e2e page",
+    "php": { "version": ">=8.1" },
+    "window": { "width": 400, "height": 300 },
+    "env": { "E2E_PAGES": "{data}/pages.txt" },
+    "build": { "mode": "system" }
+}

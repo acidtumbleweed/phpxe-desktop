@@ -40,8 +40,10 @@ impl Server {
 
     /// The first address a window opens: it hands over the token (which becomes a cookie).
     pub fn first_url(&self, path: &str) -> String {
+        // The token goes in the query, before any #fragment (a page like "/#/watch/5" keeps its fragment).
+        let (path, fragment) = path.split_once('#').map_or((path, String::new()), |(p, f)| (p, format!("#{f}")));
         let sep = if path.contains('?') { '&' } else { '?' };
-        format!("{}{}{}__phpxe={}", self.origin(), path, sep, self.token)
+        format!("{}{}{}__phpxe={}{}", self.origin(), path, sep, self.token, fragment)
     }
 
     /// Still running? (None = yes; Some(why) = it stopped.)

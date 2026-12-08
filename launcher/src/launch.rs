@@ -50,8 +50,9 @@ pub fn launch(l: Launch) -> Result<()> {
     let listener = app::control_listener(&control)?;
     let opts = server::Options { dev: l.dev, control: control.clone(), args: l.args.clone() };
     let server = server::start(&l.php, &m, &places, &opts)?;
-    let start = match (&m.install.open_url, l.args.iter().find(|a| !a.starts_with('-'))) {
-        (Some(pattern), Some(file)) => app::open_url(pattern, file),
+    let start = match (page_option(&l.args), &m.install.open_url, l.args.iter().find(|a| !a.starts_with('-'))) {
+        (Some(page), _, _) => page,
+        (None, Some(pattern), Some(file)) => app::open_url(pattern, file),
         _ => m.start.clone(),
     };
     if l.dev {
@@ -129,6 +130,7 @@ const APP_HELP: &str = "Options:
   --uninstall          Remove it from the applications (--purge also removes its data)
   --where              Where it keeps its data, cache and files
   --background         Start without a window (in the tray), as at login
+  --page=/path         Open at this page of the app (a running copy's window goes there)
   --version            Its version
   --help               This
 Each also as --phpxe-<option> (a console app's own options are its own: it takes only those).";
@@ -139,6 +141,21 @@ const CONSOLE_HELP: &str = "Options of the file itself (everything else goes to 
   --phpxe-where              Where it keeps its data, cache and files
   --phpxe-version            Its version
   --phpxe-help               This";
+
+/// `--phpxe-page=/path` (or `--page=/path`): the page of the app to show, such as "/#/watch/5" (a widget opening its
+/// app at what it showed). Only a path of the app itself: it starts with one "/", no "\\", no spaces or control
+/// characters. The first start opens it; a second start sends the running app's main window there.
+pub fn page_option(args: &[String]) -> Option<String> {
+    args.iter()
+        .filter_map(|a| a.strip_prefix("--phpxe-page=").or_else(|| a.strip_prefix("--page=")))
+        .find(|p| app_page(p))
+        .map(String::from)
+}
+
+/// A path of the app's own: "/…", never "//host" or a backslash, no whitespace or control characters, under 2 KB.
+pub fn app_page(p: &str) -> bool {
+    p.starts_with('/') && !p.starts_with("//") && p.len() <= 2048 && !p.contains('\\') && !p.chars().any(|c| c.is_control() || c.is_whitespace())
+}
 
 /// The launcher's own options: `--phpxe-<name>` always, `--<name>` too for window apps (a console app's arguments
 /// are all its own). Returns the option names found and the arguments left for the app.
@@ -212,4 +229,22 @@ fn window_app(m: Manifest, p: &Payload, dir: PathBuf, places: Places, php: Php, 
 #[cfg(not(feature = "gui"))]
 fn window_app(m: Manifest, _: &Payload, _: PathBuf, _: Places, _: Php, _: Vec<String>, _: bool) -> Result<()> {
     bail!("{} is a window app, but this file was built with the console launcher (it has no windows)", m.name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn page_option_takes_only_the_apps_own_paths() {
+        let p = |a: &[&str]| page_option(&a.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(p(&["--phpxe-page=/#/watch/5"]), Some("/#/watch/5".into()));
+        assert_eq!(p(&["file.txt", "--page=/notes?id=3"]), Some("/notes?id=3".into()));
+        assert_eq!(p(&["--phpxe-page=//evil.example/x"]), None, "another host");
+        assert_eq!(p(&["--phpxe-page=https://evil.example/"]), None, "an address");
+        assert_eq!(p(&["--phpxe-page=/a b"]), None, "whitespace");
+        assert_eq!(p(&["--phpxe-page=/\\evil"]), None, "backslash");
+        assert_eq!(p(&["--phpxe-page=x"]), None, "a path");
+        assert_eq!(p(&["/#/watch/5"]), None, "only the option");
+    }
 }

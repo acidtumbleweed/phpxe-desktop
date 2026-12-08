@@ -343,6 +343,26 @@ impl App {
         Ok(())
     }
 
+    /// The main window (else another of the app's own) goes to `page` (a path of the app) and comes forward; without
+    /// one, a main window opens on it.
+    fn go_to(&mut self, target: &EventLoopWindowTarget<UserEvent>, page: &str) -> Result<()> {
+        let id = self.windows.iter().find(|(_, w)| w.label == "main").or_else(|| self.windows.iter().find(|(_, w)| !w.desktop && !w.browser)).map(|(id, _)| *id);
+        match id {
+            Some(_) => {
+                let url = format!("{}{}", self.origin, page);
+                if let Some(w) = id.and_then(|id| self.windows.get(&id)) {
+                    w.webview.load_url(&url)?;
+                }
+                self.show(target)
+            }
+            None => {
+                let first = self.server.first_url(page);
+                self.open(target, &first, Some("main".into()), &json!({}))?;
+                Ok(())
+            }
+        }
+    }
+
     /// Opens a window on `url` (a path of the app, or a full address of it). Returns its label.
     fn open(&mut self, target: &EventLoopWindowTarget<UserEvent>, url: &str, label: Option<String>, opts: &Value) -> Result<String> {
         let url = if url.starts_with('/') {
@@ -534,7 +554,11 @@ impl App {
             "app.activate" => {
                 let files: Vec<String> = args.get("args").and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default();
                 let mut opened = false;
-                if let Some(pattern) = self.m.install.open_url.clone() {
+                if let Some(page) = crate::launch::page_option(&files) {
+                    self.go_to(target, &page)?;
+                    opened = true;
+                }
+                if let Some(pattern) = self.m.install.open_url.clone().filter(|_| !opened) {
                     for f in files.iter().filter(|f| !f.starts_with('-')) {
                         let url = open_url(&pattern, f);
                         self.open(target, &url, None, &json!({}))?;

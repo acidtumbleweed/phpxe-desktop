@@ -30,6 +30,18 @@ echo "== build (system PHP)"
 echo "== run"
 run_app "$work/e2e"
 
+echo "== a page to open (--phpxe-page): the first start, then a second start moving the running window"
+"$bin" build "$root/tests/e2e/page" -o "$work/e2e-page" >/dev/null
+pages=$HOME/.local/share/dev.phpxe.e2epage/pages.txt
+timeout 40 xvfb-run -a -s "-screen 0 1024x768x24" dbus-launch --exit-with-session bash -c '
+    "$1" --phpxe-page="/#/watch/5" & app=$!
+    for _ in $(seq 50); do grep -q "#/watch/5" "$2" 2>/dev/null && break; sleep 0.2; done
+    "$1" --phpxe-page="/#/watch/7"
+    for _ in $(seq 50); do grep -q "#/watch/7" "$2" 2>/dev/null && break; sleep 0.2; done
+    kill $app' _ "$work/e2e-page" "$pages" >"$work/page.log" 2>&1 || true
+if [ "$(head -1 "$pages" 2>/dev/null)" = "/#/watch/5" ]; then echo "ok   the first start opens the page"; else echo "FAIL the first start's page: $(head -1 "$pages" 2>/dev/null)"; fail=1; fi
+if grep -qx "/#/watch/7" "$pages" 2>/dev/null; then echo "ok   a second start sends the running window there"; else echo "FAIL a second start's page"; cat "$pages" 2>/dev/null; fail=1; fi
+
 echo "== install"
 "$work/e2e" --install
 for f in "$HOME/.local/bin/phpxe-desktop-e2e" "$HOME/.local/share/applications/dev.phpxe.e2e.desktop" \

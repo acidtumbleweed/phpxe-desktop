@@ -321,9 +321,16 @@ sudo ./notes --install --system   # for everyone: /opt/phpxe-desktop/<id>/, /usr
 ./notes --uninstall --purge  # … and its data and cache
 ./notes --where              # where it keeps things
 ./notes --background         # start as at login (background apps: in the tray)
+./notes --page='/#/note/42'  # open at a page of the app (a running copy's window goes there)
 ```
 
 With `install.prompt` the first run offers to install it (once). Installing again, from a newer file, updates it.
+
+`--page` (or `--phpxe-page`) is how another program opens an app at something it showed, such as xe-widget opening the
+video a widget's slide is about. It takes only a path of the app itself (`/…`: never another host, no spaces or
+backslashes); the first start opens that page, and a second start sends the running app's main window there and brings
+it forward. A `#fragment` is kept, so hash-routed pages work (the window gets a `hashchange`). Apps built before
+0.5.12 ignore it and simply open.
 
 ### What an app needs
 
