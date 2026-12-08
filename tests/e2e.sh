@@ -38,6 +38,7 @@ for f in "$HOME/.local/bin/phpxe-desktop-e2e" "$HOME/.local/share/applications/d
 done
 grep -q '^MimeType=application/x-phpxe-e2e;$' "$HOME/.local/share/applications/dev.phpxe.e2e.desktop" && echo "ok   MimeType" || { echo "FAIL MimeType"; fail=1; }
 "$work/e2e" --where | grep -q "installed:" && echo "ok   --where knows" || { echo "FAIL --where"; fail=1; }
+"$bin" info --json | grep -q '"id": "dev.phpxe.e2e"' && echo "ok   info --json lists it" || { echo "FAIL info --json apps"; fail=1; }
 echo "== uninstall"
 "$work/e2e" --uninstall
 for f in "$HOME/.local/bin/phpxe-desktop-e2e" "$HOME/.local/share/applications/dev.phpxe.e2e.desktop" "$HOME/.local/share/phpxe-desktop/apps/dev.phpxe.e2e"; do

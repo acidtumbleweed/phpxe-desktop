@@ -821,6 +821,7 @@ fn info(args: &[&str]) -> Result<()> {
         "display": std::env::var("DISPLAY").is_ok() || std::env::var("WAYLAND_DISPLAY").is_ok(),
         "settings": crate::settings::json(&crate::settings::path())?,
         "runtimes": { "configFiles": runtime::config_paths(), "system": system, "stored": stored, "store": package::store() },
+        "apps": apps_json(),
     });
     println!("{}", serde_json::to_string_pretty(&out)?);
     Ok(())
@@ -899,6 +900,50 @@ fn doctor(args: &[&str]) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Every installed app and what it needs: other apps and the phpxe-desktop command (`requires`), and for apps that
+/// use this computer's PHP, the PHP they'd get or why none fits (`missing` = extensions the nearest PHP lacks).
+fn apps_json() -> Vec<serde_json::Value> {
+    let mut command = None;
+    let candidates: Vec<runtime::Php> = runtime::system_candidates().unwrap_or_default().into_iter().filter_map(|(_, p)| p.ok()).collect();
+    crate::install::all_installed()
+        .into_iter()
+        .map(|i| {
+            // The file's own manifest when it can be read (a script app or a missing file: the record alone).
+            let found = payload::find(&i.file).ok().flatten();
+            let manifest = found.as_ref().and_then(|p| launch::payload_manifest(p).ok());
+            let bundled = found.as_ref().and_then(|p| payload::Slice::open(p).ok()).and_then(|s| zip::ZipArchive::new(s).ok())
+                .map(|mut z| z.by_name("runtime/runtime.json").is_ok());
+            let requires = manifest.as_ref().map(|m| m.requires.clone()).unwrap_or_else(|| i.requires.clone());
+            let needs: Vec<serde_json::Value> = crate::requires::check_all(&requires, &mut command)
+                .into_iter()
+                .map(|n| serde_json::json!({ "name": n.name, "range": n.range, "have": n.have, "ok": n.ok }))
+                .collect();
+            let php = match (&manifest, bundled) {
+                (Some(_), Some(true)) => serde_json::json!({ "mode": "bundled" }),
+                (Some(m), Some(false)) => {
+                    let (using, problem) = match runtime::system_for(&m.php) {
+                        Ok(p) => (Some(serde_json::json!({ "version": p.version, "binary": p.binary, "source": p.source })), None),
+                        Err(e) => (None, Some(format!("{e:#}").lines().next().unwrap_or_default().to_string())),
+                    };
+                    // The PHP closest to fitting: the fewest missing extensions among those of the right version.
+                    let nearest = candidates.iter().filter(|p| version::satisfies(&p.version, &m.php.version)).min_by_key(|p| {
+                        m.php.extensions.iter().filter(|e| !p.extensions.contains(&e.to_lowercase())).count()
+                    });
+                    let missing: Vec<&String> = match nearest {
+                        Some(p) => m.php.extensions.iter().filter(|e| !p.extensions.contains(&e.to_lowercase())).collect(),
+                        None => m.php.extensions.iter().collect(),
+                    };
+                    serde_json::json!({ "mode": "system", "version": m.php.version, "extensions": m.php.extensions, "using": using,
+                        "problem": problem, "versionFound": nearest.is_some(), "missing": if using.is_some() { vec![] } else { missing } })
+                }
+                _ => serde_json::json!({ "mode": "unknown" }),
+            };
+            serde_json::json!({ "id": i.id, "name": manifest.as_ref().map(|m| m.name.clone()).unwrap_or(i.name.clone()), "version": i.version,
+                "kind": i.kind, "system": i.system, "file": i.file, "needs": needs, "php": php })
+        })
+        .collect()
 }
 
 // endregion

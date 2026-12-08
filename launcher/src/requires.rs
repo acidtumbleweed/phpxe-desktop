@@ -30,10 +30,15 @@ impl Need {
 
 /// Every requirement of `m`, checked against what's installed.
 pub fn check(m: &Manifest) -> Vec<Need> {
-    m.requires
+    check_all(&m.requires, &mut None)
+}
+
+/// The same for a list of requirements; `command` remembers the command's version between calls (None = not asked yet).
+pub fn check_all(requires: &std::collections::BTreeMap<String, String>, command: &mut Option<Option<String>>) -> Vec<Need> {
+    requires
         .iter()
         .map(|(name, range)| {
-            let have = if name == COMMAND { command_version() } else { crate::install::installed_id(name).map(|i| i.version) };
+            let have = if name == COMMAND { command.get_or_insert_with(command_version).clone() } else { crate::install::installed_id(name).map(|i| i.version) };
             let ok = have.as_deref().is_some_and(|v| crate::version::satisfies(v, range));
             Need { name: name.clone(), range: range.clone(), have, ok }
         })

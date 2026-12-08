@@ -108,7 +108,7 @@ phpxe-desktop settings                      # what's set, and what an app would 
 phpxe-desktop settings set dmabuf off       # dmabuf | compositing | hardwareVideo: auto | on | off; backend: auto | x11 | wayland
 phpxe-desktop settings env GST_DEBUG 2      # one of your own (no value = remove it)
 phpxe-desktop settings reset
-phpxe-desktop info --json                   # version, settings and PHP runtimes in one answer (what xe-control reads)
+phpxe-desktop info --json                   # version, settings, PHP runtimes and installed apps' needs (what xe-control reads)
 ```
 
 ## An app
@@ -336,7 +336,9 @@ the key, so build such an app with 0.5.7 or newer):
 met (it still starts). `installed.json` keeps the app's `name` and `requires`, so a store sees what installed apps need
 without opening them. Stores fetch them: xe-market installs or updates the apps and the command a new app or version
 needs before it, refuses a version whose needs clash with another installed app's, and warns before removing an app
-others need.
+others need. `info --json` lists every installed app with its needs checked here (`apps`: `needs` = each requirement
+with the version installed, `php` = bundled, or for a system app the PHP it would get or why none fits and the
+extensions the nearest PHP lacks); xe-control shows them with what to do about each.
 
 ## Background apps
 

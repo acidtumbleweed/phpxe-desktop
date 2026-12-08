@@ -87,6 +87,25 @@ pub fn installed_id(id: &str) -> Option<Installed> {
     })
 }
 
+/// Every installed app (yours, then everyone's; an id installed both ways once, yours), by id.
+pub fn all_installed() -> Vec<Installed> {
+    let mut out: Vec<Installed> = Vec::new();
+    for system in [false, true] {
+        let base = places_of("x", system).base;
+        let Some(dir) = base.parent() else { continue };
+        let Ok(entries) = fs::read_dir(dir) else { continue };
+        let mut names: Vec<PathBuf> = entries.flatten().map(|e| e.path().join("installed.json")).collect();
+        names.sort();
+        for f in names {
+            let Some(i) = fs::read_to_string(&f).ok().and_then(|t| serde_json::from_str::<Installed>(&t).ok()) else { continue };
+            if crate::manifest::valid_id(&i.id) && !out.iter().any(|o| o.id == i.id) {
+                out.push(i);
+            }
+        }
+    }
+    out
+}
+
 fn is_root() -> bool {
     unsafe { libc::geteuid() == 0 }
 }
