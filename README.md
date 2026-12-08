@@ -9,7 +9,8 @@ Linux first (Ubuntu 22.04+ and anything with WebKitGTK 4.1). Windows and macOS c
 
 **Install** (everything, from nothing: the libraries for app windows, the `phpxe-desktop` command on your PATH, and
 [xe-market](https://github.com/acidtumbleweed/xe-market) to install apps with, and
-[xe-control](https://github.com/acidtumbleweed/xe-control), the control panel for updates, app-window settings and PHP):
+[xe-control](https://github.com/acidtumbleweed/xe-control), the control panel for updates, app-window settings and PHP, and
+[xe-widget](https://github.com/acidtumbleweed/xe-widget), the board for apps' widgets):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/acidtumbleweed/phpxe-desktop/main/install.sh | bash
@@ -39,15 +40,17 @@ curl -fsSL https://raw.githubusercontent.com/acidtumbleweed/phpxe-desktop/main/i
 2. **phpxe-desktop**: `phpxe-desktop-linux-<x86_64|aarch64>` from the latest release, checked against its `.sha256`,
    then `setup` (~/.local/bin). ~/.local/bin is added to the PATH in ~/.profile (and ~/.bashrc, ~/.zshrc) when it
    isn't there.
-3. **xe-market** and **xe-control**: their latest releases, checked against their publisher's keys (`market_keys` in
-   the script, also pinned in xe-market's settings so it trusts their updates), then `--install`ed. Both come with
-   phpxe-desktop: xe-market updates them and won't uninstall them.
+3. **xe-market**, **xe-control** and **xe-widget**: their latest releases, checked against their publisher's keys
+   (`market_keys` in the script, also pinned in xe-market's settings so it trusts their updates), then `--install`ed.
+   They come with phpxe-desktop: xe-market updates them and won't uninstall them. xe-widget (the board apps put
+   widgets on) doesn't start with the computer unless you turn that on in its Settings. An app without a release yet
+   is skipped.
 4. With `--dev` (or yes when it asks): build tools and the -dev libraries, PHP with the extensions apps use, Composer
    (~/.local/bin, its installer checked) and Rust (rustup, just for you).
 
-Options: `--dev`/`--no-dev`, `--no-market` (no xe-market or xe-control), `--no-control`, `--no-deps` (say what's missing instead of installing packages),
+Options: `--dev`/`--no-dev`, `--no-market` (no xe-market, xe-control or xe-widget), `--no-control`, `--no-widget`, `--no-deps` (say what's missing instead of installing packages),
 `--version v0.5.0`, `--system` (the command for everyone, /usr/local/bin), `--yes` (no questions). Running it again
-updates phpxe-desktop, xe-market and xe-control. A downloaded `phpxe-desktop` file run with no command offers `setup` too.
+updates phpxe-desktop, xe-market, xe-control and xe-widget. A downloaded `phpxe-desktop` file run with no command offers `setup` too.
 
 | Command | |
 |---|---|

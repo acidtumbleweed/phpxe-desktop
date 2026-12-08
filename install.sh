@@ -9,24 +9,26 @@
 # 2. The phpxe-desktop command: the release file for this computer, sha256-checked, installs itself in ~/.local/bin
 #    (on your PATH: added to ~/.profile, ~/.bashrc and ~/.zshrc when it isn't).
 # 3. xe-market, the app store for phpxe-desktop apps, and xe-control, phpxe-desktop's control panel (updates, settings
-#    for app windows, PHP): checked against their publisher's keys, then added to your applications. Install more apps
-#    from xe-market.
+#    for app windows, PHP), and xe-widget, the board for apps' widgets (it doesn't start by itself: turn that on in its
+#    Settings): checked against their publisher's keys, then added to your applications. Install more apps from xe-market.
 # 4. With --dev (or yes when asked): what making apps needs: build tools and the -dev libraries, PHP and its extensions,
 #    Composer and Rust (rustup, for building phpxe-desktop itself).
 #
 # Options: --dev | --no-dev   tools for making apps (asked when there's a terminal, else no)
-#          --no-market        no xe-market (and no xe-control)
+#          --no-market        no xe-market (and no xe-control or xe-widget)
 #          --no-control       no xe-control
+#          --no-widget        no xe-widget
 #          --no-deps          don't install system packages (say what's missing instead)
 #          --version v0.3.0   that phpxe-desktop release instead of the latest
 #          --system           phpxe-desktop for everyone in /usr/local/bin (sudo)
 #          --yes              no questions (the defaults: no --dev)
-# Running it again is safe: it updates phpxe-desktop, xe-market and xe-control and skips what's there.
+# Running it again is safe: it updates phpxe-desktop, xe-market, xe-control and xe-widget and skips what's there.
 set -euo pipefail
 
 repo=acidtumbleweed/phpxe-desktop
 market_repo=acidtumbleweed/xe-market
 control_repo=acidtumbleweed/xe-control
+widget_repo=acidtumbleweed/xe-widget
 # xe-market's and xe-control's publisher keys (main, backup): its download must be signed by one of them (or by a key one vouches for).
 # These are pinned in xe-market's own settings too, so it trusts its own updates from the same publisher.
 market_keys=(
@@ -38,6 +40,7 @@ tag=
 dev=ask
 market=yes
 control=yes
+widget=yes
 deps=yes
 yes=no
 setup_args=()
@@ -47,11 +50,12 @@ while [ $# -gt 0 ]; do
         --no-dev) dev=no; shift ;;
         --no-market) market=no; shift ;;
         --no-control) control=no; shift ;;
+        --no-widget) widget=no; shift ;;
         --no-deps) deps=no; shift ;;
         --version) tag=${2:?--version needs a value, e.g. v0.3.0}; [[ $tag == v* ]] || tag=v$tag; shift 2 ;;
         --system) setup_args+=(--system); shift ;;
         --yes|-y) yes=yes; shift ;;
-        -h|--help) sed -n '2,24p' "$0" 2>/dev/null | sed 's/^# \{0,1\}//' || echo "See https://github.com/$repo"; exit 0 ;;
+        -h|--help) sed -n '2,25p' "$0" 2>/dev/null | sed 's/^# \{0,1\}//' || echo "See https://github.com/$repo"; exit 0 ;;
         *) echo "Unknown option: $1 (--help lists them)" >&2; exit 2 ;;
     esac
 done
@@ -189,7 +193,7 @@ if [ "$bin" = "$HOME/.local/bin" ]; then
     [ -n "$added" ] && note "Added ~/.local/bin to your PATH in$added."
 fi
 
-# --- 3. xe-market and xe-control ------------------------------------------------------------------------------------
+# --- 3. xe-market, xe-control and xe-widget ------------------------------------------------------------------------------------
 # One app from its repository's latest release, checked against the publisher's keys, installed for you.
 install_app() { # <label> <repo> <file prefix>
     local label=$1 from=$2 name=$3-linux-$arch verified=no key
@@ -212,17 +216,21 @@ install_app() { # <label> <repo> <file prefix>
     "$work/$name" --install | sed 's/^/  /'
 }
 if [ "$market" = yes ]; then
-    bold "3. xe-market and xe-control"
+    bold "3. xe-market, xe-control and xe-widget"
     install_app xe-market "$market_repo" xe-market
     # xe-control: phpxe-desktop's control panel (updates, settings for app windows, PHP). Comes with xe-market, which
     # keeps both up to date and never uninstalls them.
     [ "$control" = yes ] && install_app xe-control "$control_repo" xe-control
+    # xe-widget: the board apps put widgets on, a core part of phpxe-desktop. Installed, never started by itself here:
+    # starting it with the computer is the person's choice (its Settings).
+    [ "$widget" = yes ] && install_app xe-widget "$widget_repo" xe-widget
     # xe-market trusts its own and xe-control's updates from the keys this installer checked.
     data=${XDG_DATA_HOME:-$HOME/.local/share}/com.acidtumbleweed.xemarket
     if [ ${#market_keys[@]} -gt 0 ] && [ ! -e "$data/settings.json" ] && [ -e "$HOME/.local/bin/xe-market" ]; then
         mkdir -p "$data"
         keys_json=$(printf '"%s",' "${market_keys[@]}")
-        printf '{"keys": {"com.acidtumbleweed.xemarket": [%s], "com.acidtumbleweed.xecontrol": [%s]}}\n' "${keys_json%,}" "${keys_json%,}" > "$data/settings.json"
+        printf '{"keys": {"com.acidtumbleweed.xemarket": [%s], "com.acidtumbleweed.xecontrol": [%s], "com.acidtumbleweed.xewidget": [%s]}}\n' \
+            "${keys_json%,}" "${keys_json%,}" "${keys_json%,}" > "$data/settings.json"
     fi
 fi
 
@@ -266,6 +274,9 @@ if [ "$market" = yes ] && [ -e "$HOME/.local/bin/xe-market" ]; then
 fi
 if [ "$market" = yes ] && [ "$control" = yes ] && [ -e "$HOME/.local/bin/xe-control" ]; then
     note "xe-control (in your applications menu) updates phpxe-desktop and fixes app windows for your graphics driver."
+fi
+if [ "$market" = yes ] && [ "$widget" = yes ] && [ -e "$HOME/.local/bin/xe-widget" ]; then
+    note "xe-widget shows apps' widgets on a board; to have it start with your computer, turn that on in its Settings."
 fi
 case ":$PATH:" in
     *":$bin:"*) ;;
