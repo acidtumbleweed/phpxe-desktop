@@ -84,9 +84,20 @@ struct App {
 
 pub fn run(config: Config) -> ! {
     let mut builder = EventLoopBuilder::<UserEvent>::with_user_event();
-    // Docks and window lists match windows to the installed menu entry by this.
-    builder.with_app_id(config.manifest.id.clone());
+    // Docks and window lists match windows to the installed menu entry (StartupWMClass = the id) by WM_CLASS on X11
+    // and the app id on Wayland, both taken from the program name, which is the file's name unless set.
+    gtk::glib::set_prgname(Some(config.manifest.id.as_str()));
+    // A GTK application id is also a D-Bus name: a second process with the same one only forwards "activate" to the
+    // first and exits. That is single-instance by GTK, and only right for the installed copy of a single-instance app
+    // (which phpxe-desktop already hands over through its control socket). A dev run (`phpxe-desktop run`) must
+    // start beside the installed copy that may be running (xe-developer running its own clone), and a
+    // multi-instance app must open again.
+    if !config.dev && config.manifest.single_instance {
+        builder.with_app_id(config.manifest.id.clone());
+    }
     let event_loop = builder.build();
+    // (gdk needs GTK started, which building the event loop does; no window exists yet.)
+    gtk::gdk::set_program_class(&config.manifest.id);
     let proxy = event_loop.create_proxy();
     control_thread(config.control_listener, config.server.token.clone(), proxy.clone());
     if let Some(f) = config.on_start {

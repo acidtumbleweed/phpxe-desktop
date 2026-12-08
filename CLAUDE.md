@@ -26,7 +26,10 @@ webview: WebKitGTK 4.1 on Linux) + PHP's built-in server + a PHP library (php/sr
   (never .php, never a hidden segment but .well-known/), else the entry. `$serve` = ETag/Last-Modified → 304, one
   Range → 206 (416), HEAD, nosniff. It
   loads `Desktop.php` (copied to `{cache}/run/` by `support_files`). Env for PHP = `server::environment` (PHPXE_*).
-- **Windows** (`app.rs`): tao event loop with `UserEvent`s; each window a wry WebView (`build_gtk` into
+- **Windows** (`app.rs`): tao event loop with `UserEvent`s; WM_CLASS/prgname = the app id (the menu entry's
+  StartupWMClass), but the GTK application id (a D-Bus name: a second process with it just exits) only for the installed
+  copy of a single-instance app, never in `run` (a dev copy must start beside the installed one: xe-developer running
+  its own clone) or for multi-instance apps; each window a wry WebView (`build_gtk` into
   `default_vbox`), one `WebContext` (data in `{cache}/webview`). **Hung pages restart** (`watch_page`, the webkit2gtk
   crate for the WebKitGTK calls): a `run_javascript("0")` check every `CHECK_EVERY`, unanswered for `HUNG_FOR` (or
   WebKit's own is-web-process-responsive false that long) = `terminate_web_process`; web-process-terminated = `reload`. **Settings for app windows** (`settings.rs`, ~/.config/phpxe-desktop/settings.json or $PHPXE_SETTINGS; edited by xe-control through `settings set/env`): `apply()` in main before any thread, only for an app or `run`; options dmabuf (auto = off with NVIDIA's driver: black/frozen video windows), compositing, hardwareVideo (GST ranks), backend, `env` (only `ENV_PREFIXES`); a variable already in the environment wins; `applied()` names are removed from PHP's environment (server.rs) so its children see the computer's own. A new option = a field + a `plan()` branch + `command` set + README table + xe-control. `info --json` = what xe-control shows (keep its keys stable). Page → `window.phpxe` (`assets/bridge.js`, injected
