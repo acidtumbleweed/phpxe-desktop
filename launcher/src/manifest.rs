@@ -80,6 +80,10 @@ pub struct BackgroundConfig {
     /// Starts at login (in the background) once installed; people can switch it (`app.autostart`).
     #[serde(default)]
     pub autostart: bool,
+    /// A path of the app the launcher asks for (GET) once its server is up, on every start, with or without a window:
+    /// where a background app opens what it shows by itself (desktop widgets).
+    #[serde(default)]
+    pub on_start: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -136,6 +140,10 @@ pub struct WindowConfig {
     /// Colour shown while the first page loads ("#rrggbb").
     #[serde(default)]
     pub background: Option<String>,
+    /// The display backend this app prefers: "x11" (windows that place themselves, stay below others: desktop
+    /// widgets; on a Wayland desktop that's XWayland) or "wayland". The computer's setting (GDK_BACKEND) still wins.
+    #[serde(default)]
+    pub backend: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -266,6 +274,14 @@ impl Manifest {
             if !p.starts_with('/') || p == "/" || p.contains("..") || p.contains('?') {
                 bail!("\"localApi\" paths are prefixes like \"/v1/\" (not \"/\": the app's own pages stay its own)");
             }
+        }
+        if let Some(p) = &self.background.on_start {
+            if !p.starts_with('/') || p.contains("..") {
+                bail!("\"background.onStart\" is a path of the app, like \"/start\"");
+            }
+        }
+        if !matches!(self.window.backend.as_deref(), None | Some("x11") | Some("wayland")) {
+            bail!("\"window.backend\" is \"x11\" or \"wayland\"");
         }
         if self.kind == "console" && (self.background.tray || self.background.autostart || !self.local_api.is_empty()) {
             bail!("a console app has no \"background\" or \"localApi\" (they need the app's server)");

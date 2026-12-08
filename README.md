@@ -10,7 +10,7 @@ Linux first (Ubuntu 22.04+ and anything with WebKitGTK 4.1). Windows and macOS c
 **Install** (everything, from nothing: the libraries for app windows, the `phpxe-desktop` command on your PATH, and
 [xe-market](https://github.com/acidtumbleweed/xe-market) to install apps with, and
 [xe-control](https://github.com/acidtumbleweed/xe-control), the control panel for updates, app-window settings and PHP, and
-[xe-widget](https://github.com/acidtumbleweed/xe-widget), the board for apps' widgets):
+xe-widget, the board for apps' widgets):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/acidtumbleweed/phpxe-desktop/main/install.sh | bash
@@ -152,12 +152,12 @@ An app is a folder with a `phpxe-desktop.json`:
 | `php.workers` | How many requests PHP answers at once (default 4). |
 | `php.port` | A fixed port (default: one derived from the id, the same every run while it's free, so the window's localStorage stays). |
 | `requires` | What else it needs, by version range: `phpxe-desktop` (the installed command, for apps that run it) and other apps by id, e.g. `{"phpxe-desktop": ">=0.5.6", "com.acidtumbleweed.xeagent": "^0.2"}`. See [What an app needs](#what-an-app-needs). |
-| `window.*` | `title` (default: the page's `<title>`), `width`, `height`, `minWidth`, `minHeight`, `resizable`, `fullscreen`, `maximized`, `decorations`, `icon` (PNG or SVG), `background` (`#rrggbb` while loading), `contextMenu` (the browser's right-click menu; text fields always keep theirs), `thirdPartyCookies` (let other sites' frames inside the app keep cookies; WebKitGTK refuses them by default, and some embedded players need them to play). |
+| `window.*` | `title` (default: the page's `<title>`), `width`, `height`, `minWidth`, `minHeight`, `resizable`, `fullscreen`, `maximized`, `decorations`, `icon` (PNG or SVG), `background` (`#rrggbb` while loading), `contextMenu` (the browser's right-click menu; text fields always keep theirs), `thirdPartyCookies` (let other sites' frames inside the app keep cookies; WebKitGTK refuses them by default, and some embedded players need them to play), `backend` (`x11` or `wayland`: the display the app's windows prefer, falling back to the other; `x11` for apps that place their own windows, such as desktop widgets, which Wayland doesn't allow). |
 | `env` | Environment for PHP. Values may use `{data}`, `{cache}`, `{app}`, `{home}`, `{downloads}`, `{version}` and `{hash}` (the package's hash; empty while developing). |
 | `mounts` | URL prefixes served from folders outside the app, such as `{"/uploads": "{data}/uploads"}`. Only files inside them are served; HTML/SVG/XML from them can't run scripts (sandboxed). |
 | `folders` | Folders to create before the app starts. |
 | `singleInstance` | A second start goes to the running app (default `true`). |
-| `background.*` | `tray` (an icon in the tray with Open and Quit; closing the last window leaves it running there), `keepRunning` (default: `tray`; without a tray, closing minimises instead), `autostart` (start at login without a window, from the install on; the person can switch it off). See [Background apps](#background-apps). |
+| `background.*` | `tray` (an icon in the tray with Open and Quit; closing the last window leaves it running there), `keepRunning` (default: `tray`; without a tray, closing minimises instead), `autostart` (start at login without a window, from the install on; the person can switch it off), `onStart` (a path of the app, such as `/start`, that the launcher GETs once the server is up, with or without a window: for work that has to happen at every start, like opening desktop widgets). See [Background apps](#background-apps). |
 | `localApi` | URL prefixes other programs of the same OS user may call, such as `["/v1/"]`. See [A local API](#a-local-api). |
 | `build.mode` | `bundled` (PHP inside the file) or `system` (this computer's PHP, from the runtime config); console apps also `script` (one PHP file). |
 | `build.runtime` | The PHP to bundle: a runtime name, a folder, a `.tar.gz`, or a php binary. By default, the newest stored runtime that fits. |
@@ -437,8 +437,36 @@ await phpxe.clipboard.write('text'); await phpxe.clipboard.read();
 await phpxe.app.autostart(); await phpxe.app.autostart(false);  // starts at login? / switch it
 await phpxe.tray.set({tooltip: '3 requests today', attention: true});
 await phpxe.shell.open('https://example.com');  // the browser (pages open web addresses only; files from PHP)
+await phpxe.window.bounds();                    // {x, y, width, height} on the screen
+await phpxe.window.move(40, 60); await phpxe.window.setLayer('below');  // normal | below | above
 phpxe.on('saved', (data) => …);                 // events from Desktop::Emit or phpxe.emit
+phpxe.on('window.moved', ({x, y}) => …);        // this window was moved (by the person or by move())
 ```
+
+Every `window.*` call acts on the window that asks, or on another one given its `label` in the options.
+
+### Desktop widgets
+
+A window can sit on the desktop like an OS widget: `phpxe.window.open(url, {desktop: true, …})` (or
+`Desktop::OpenWindow($url, [...])` from PHP). `desktop` stands for all of these, and each can also be asked for alone:
+
+| Option | `desktop: true` | |
+|---|---|---|
+| `frameless` | yes | No title bar or borders. |
+| `transparent` | yes | What the page leaves see-through shows the desktop (with a compositor; without one it's black). |
+| `layer` | `below` | `normal`, `below` (under other windows) or `above`. |
+| `allWorkspaces` | yes | On every workspace. |
+| `skipTaskbar` | yes | Not in the taskbar or the window switcher. |
+| `focus` | no | Doesn't take the keyboard when it opens. |
+| `resizable` | — | A desktop window takes the size it's given (`width`, `height`, `window.setSize`), never the manifest's `minWidth`/`minHeight`. |
+| `x`, `y` | | Where its top left corner goes (logical pixels). |
+
+A frameless window has no title bar to drag, so the page offers a handle: call `phpxe.window.drag()` on its
+`mousedown` and the window follows the pointer while the button is held. `window.moved` tells the page where it ended
+up, to keep it for the next start. `window.list` marks desktop windows (`desktop: true`), and showing the app (the tray's
+Open, a second start, `app.activate`) shows its own window, never one of them. Windows on Wayland can't be placed or
+kept below others, so an app with desktop windows sets `window.backend` to `x11` (XWayland). xe-widget
+is built this way.
 
 The windows behave like an app's:
 

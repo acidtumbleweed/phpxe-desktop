@@ -90,6 +90,19 @@ if ($path === '/second') {
   await t('second', () => phpxe.window.open('/second', {label: 'two', width: 400, height: 300}));
   await new Promise(ok => setTimeout(ok, 2500));
   await t('afterClose', () => phpxe.window.list().then(l => l.map(w => w.label)));
+  // A desktop window (a widget): listed as one, placed and moved by label, never the window "showing the app" picks.
+  await t('desktopWindow', async () => {
+    await phpxe.window.open('/files/hello.txt', {label: 'widget', desktop: true, width: 180, height: 120, x: 40, y: 50});
+    await new Promise(ok => setTimeout(ok, 800));
+    await phpxe.window.move(70, 90, {label: 'widget'});
+    await phpxe.window.setLayer('above', {label: 'widget'});
+    await new Promise(ok => setTimeout(ok, 500));
+    const b = await phpxe.window.bounds({label: 'widget'});
+    const l = await phpxe.window.list();
+    await phpxe.window.close({label: 'widget'});
+    return {desktop: l.find(w => w.label === 'widget')?.desktop, size: [b.width, b.height]};
+  });
+  await t('badLayer', () => phpxe.window.setLayer('sideways'));
   // A file picker and a notification (tests/e2e/session.sh answers the picker with Escape, or picks a file).
   await t('pickCancel', () => phpxe.dialog.open({title: 'e2e cancel', multiple: true}));
   await t('pickFile', () => phpxe.dialog.open({title: 'e2e pick', filters: [{name: 'Text', extensions: ['txt']}]}));

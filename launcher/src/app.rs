@@ -11,10 +11,10 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
-use tao::dpi::LogicalSize;
+use tao::dpi::{LogicalPosition, LogicalSize};
 use tao::event::{Event, StartCause, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy, EventLoopWindowTarget};
-use tao::platform::unix::{EventLoopBuilderExtUnix, WindowExtUnix};
+use tao::platform::unix::{EventLoopBuilderExtUnix, WindowBuilderExtUnix, WindowExtUnix};
 use tao::window::{Fullscreen, Icon, Window, WindowBuilder, WindowId};
 use wry::{NewWindowResponse, WebContext, WebView, WebViewBuilder, WebViewBuilderExtUnix};
 
@@ -56,6 +56,8 @@ struct Win {
     window: Window,
     webview: WebView,
     label: String,
+    /// A desktop widget (`window.open` with `desktop`): never what "show the app" brings forward.
+    desktop: bool,
     /// This window's secret, known only to its bridge (bridge.js, injected into its top frame). Every page message must
     /// carry it: WebKit hands the message handler to every frame, so a framed page from another site (an ad, a player)
     /// could otherwise post commands, and the message only says which window it came from, not which frame.
@@ -95,6 +97,11 @@ pub fn run(config: Config) -> ! {
     if !config.dev && config.manifest.single_instance {
         builder.with_app_id(config.manifest.id.clone());
     }
+    // An app that places its own windows (desktop widgets) prefers X11 (XWayland on a Wayland desktop): Wayland lets no
+    // window choose where it goes or stay below the others. GDK_BACKEND, the computer's setting, still wins.
+    if let Some(b) = &config.manifest.window.backend {
+        gtk::gdk::set_allowed_backends(&format!("{b},*"));
+    }
     let event_loop = builder.build();
     // (gdk needs GTK started, which building the event loop does; no window exists yet.)
     gtk::gdk::set_program_class(&config.manifest.id);
@@ -132,6 +139,10 @@ pub fn run(config: Config) -> ! {
                 if app.m.background.tray {
                     app.tray = crate::tray::Tray::new(&app.m.id, &app.m.name, app.icon.as_ref(), app.proxy.clone());
                 }
+                // The app's start hook (background.onStart): what it shows by itself, window or not.
+                if let Some(path) = app.m.background.on_start.clone() {
+                    start_hook(app.server.port, app.server.token.clone(), path);
+                }
                 // Started at login: wait in the tray; without one, the window opens minimised.
                 let hidden = background && app.tray.is_some();
                 if !hidden {
@@ -157,6 +168,13 @@ pub fn run(config: Config) -> ! {
                     }
                 } else {
                     app.windows.remove(&window_id);
+                }
+            }
+            // Pages hear where their window went (phpxe.on('window.moved', …)): widgets remember their place.
+            Event::WindowEvent { window_id, event: WindowEvent::Moved(p), .. } => {
+                if let Some(w) = app.windows.get(&window_id) {
+                    let l = p.to_logical::<f64>(w.window.scale_factor());
+                    let _ = w.webview.evaluate_script(&format!("window.__phpxe_event && window.__phpxe_event('window.moved', {})", json!({"x": l.x.round(), "y": l.y.round()})));
                 }
             }
             Event::WindowEvent { window_id, event: WindowEvent::Destroyed, .. } => {
@@ -185,6 +203,24 @@ pub fn run(config: Config) -> ! {
             std::process::exit(0);
         }
     })
+}
+
+/// background.onStart: one GET of the app's path once its server answers (with the run's token, as its windows have),
+/// on a thread of its own; what it answers is ignored.
+fn start_hook(port: u16, token: String, path: String) {
+    std::thread::spawn(move || {
+        for _ in 0..50 {
+            if let Ok(mut c) = std::net::TcpStream::connect(("127.0.0.1", port)) {
+                let _ = c.set_read_timeout(Some(Duration::from_secs(60)));
+                let req = format!("GET {path} HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\nCookie: phpxe_token={token}\r\nConnection: close\r\n\r\n");
+                if c.write_all(req.as_bytes()).is_ok() {
+                    let _ = std::io::Read::read_to_end(&mut c, &mut Vec::new());
+                    return;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    });
 }
 
 fn fatal(title: &str, message: &str) {
@@ -269,7 +305,8 @@ impl App {
 
     /// Brings the app forward: its main window (or any), else a new main window on the start page.
     fn show(&mut self, target: &EventLoopWindowTarget<UserEvent>) -> Result<()> {
-        if let Ok(w) = self.target(&json!({}), None) {
+        let app_window = self.windows.values().find(|w| w.label == "main").or_else(|| self.windows.values().find(|w| !w.desktop));
+        if let Some(w) = app_window {
             w.window.set_visible(true);
             w.window.set_minimized(false);
             w.window.set_focus();
@@ -298,13 +335,33 @@ impl App {
         let num = |k: &str, d: f64| opts.get(k).and_then(Value::as_f64).unwrap_or(d);
         let first = label == "main";
         let title = opts.get("title").and_then(Value::as_str).map(String::from).unwrap_or_else(|| self.m.title());
+        // A desktop widget: no frame, see-through, below other windows, on every workspace, not in the taskbar, not
+        // focused when it opens. Each of those can also be asked for alone.
+        let desktop = opts.get("desktop").and_then(Value::as_bool).unwrap_or(false);
+        let flag = |k: &str, d: bool| opts.get(k).and_then(Value::as_bool).unwrap_or(d);
+        let layer = opts.get("layer").and_then(Value::as_str).unwrap_or(if desktop { "below" } else { "normal" });
+        if !matches!(layer, "normal" | "below" | "above") {
+            bail!("a window's layer is \"normal\", \"below\" or \"above\"");
+        }
+        let transparent = flag("transparent", desktop);
+        let skip_taskbar = flag("skipTaskbar", desktop);
         let mut wb = WindowBuilder::new()
             .with_title(&title)
             .with_inner_size(LogicalSize::new(num("width", cfg.width), num("height", cfg.height)))
-            .with_resizable(opts.get("resizable").and_then(Value::as_bool).unwrap_or(cfg.resizable))
-            .with_decorations(cfg.decorations)
-            .with_maximized(first && cfg.maximized);
-        if let (Some(w), Some(h)) = (cfg.min_width, cfg.min_height) {
+            .with_resizable(flag("resizable", cfg.resizable || desktop))
+            .with_decorations(cfg.decorations && !flag("frameless", desktop))
+            .with_transparent(transparent)
+            .with_always_on_bottom(layer == "below")
+            .with_always_on_top(layer == "above")
+            .with_visible_on_all_workspaces(flag("allWorkspaces", desktop))
+            .with_focused(flag("focus", !desktop))
+            .with_skip_taskbar(skip_taskbar)
+            .with_maximized(first && cfg.maximized && !desktop);
+        if let (Some(x), Some(y)) = (opts.get("x").and_then(Value::as_f64), opts.get("y").and_then(Value::as_f64)) {
+            wb = wb.with_position(LogicalPosition::new(x, y));
+        }
+        // The manifest's smallest size is for the app's own windows, not a desktop widget's.
+        if let (Some(w), Some(h), false) = (cfg.min_width, cfg.min_height, desktop) {
             wb = wb.with_min_inner_size(LogicalSize::new(w, h));
         }
         if first && cfg.fullscreen {
@@ -314,6 +371,25 @@ impl App {
             wb = wb.with_window_icon(Icon::from_rgba(rgba.clone(), *w, *h).ok());
         }
         let window = wb.build(target).context("the window")?;
+        if skip_taskbar {
+            gtk::prelude::GtkWindowExt::set_skip_pager_hint(window.gtk_window(), true);
+        }
+        // Asked for while the window is being shown, the layer can reach the window manager before it manages the
+        // window and be lost (openbox): ask again once it has had time to.
+        if layer != "normal" {
+            use gtk::prelude::GtkWindowExt;
+            let below = layer == "below";
+            let w = window.gtk_window().clone();
+            let again = move || {
+                if below {
+                    w.set_keep_below(true);
+                } else {
+                    w.set_keep_above(true);
+                }
+            };
+            again();
+            gtk::glib::timeout_add_local_once(std::time::Duration::from_millis(400), again);
+        }
         let id = window.id();
 
         let key = crate::server::token();
@@ -323,7 +399,7 @@ impl App {
             .replace("__LABEL__", &json!(label).to_string())
             .replace("__DEV__", if self.dev { "true" } else { "false" })
             .replace("__CONTEXT_MENU__", if cfg.context_menu { "true" } else { "false" });
-        let background = cfg.background.as_deref().and_then(parse_colour).unwrap_or((255, 255, 255, 255));
+        let background = if transparent { (0, 0, 0, 0) } else { cfg.background.as_deref().and_then(parse_colour).unwrap_or((255, 255, 255, 255)) };
         let (p1, p2, p3, p4) = (self.proxy.clone(), self.proxy.clone(), self.proxy.clone(), self.proxy.clone());
         let origin = self.origin.clone();
         let builder = WebViewBuilder::new_with_web_context(&mut self.context)
@@ -332,6 +408,7 @@ impl App {
             .with_devtools(self.dev)
             .with_clipboard(true)
             .with_background_color(background)
+            .with_transparent(transparent)
             .with_ipc_handler(move |req| {
                 let _ = p1.send_event(UserEvent::Ipc { window: id, url: req.uri().to_string(), body: req.body().clone() });
             })
@@ -355,7 +432,7 @@ impl App {
         if cfg.third_party_cookies {
             allow_third_party_cookies(&webview);
         }
-        self.windows.insert(id, Win { window, webview, label: label.clone(), key });
+        self.windows.insert(id, Win { window, webview, label: label.clone(), desktop, key });
         Ok(label)
     }
 
@@ -370,6 +447,7 @@ impl App {
         self.windows
             .values()
             .find(|w| w.label == "main")
+            .or_else(|| self.windows.values().find(|w| !w.desktop))
             .or_else(|| self.windows.values().next())
             .ok_or_else(|| anyhow!("there's no window"))
     }
@@ -447,7 +525,7 @@ impl App {
                 Value::Null
             }
             "window.list" => json!(
-                self.windows.values().map(|w| json!({"label": w.label, "title": w.window.title(), "url": w.webview.url().unwrap_or_default()})).collect::<Vec<_>>()
+                self.windows.values().map(|w| json!({"label": w.label, "title": w.window.title(), "url": w.webview.url().unwrap_or_default(), "desktop": w.desktop})).collect::<Vec<_>>()
             ),
             "window.setTitle" => {
                 self.target(args, from)?.window.set_title(&s("title").unwrap_or_default());
@@ -469,6 +547,38 @@ impl App {
             }
             "window.fullscreen" => {
                 self.target(args, from)?.window.set_fullscreen(on.then_some(Fullscreen::Borderless(None)));
+                Value::Null
+            }
+            // Where a window is: {x, y} of its top left corner on the screen (logical pixels).
+            "window.move" => {
+                let x = args.get("x").and_then(Value::as_f64).ok_or_else(|| anyhow!("x?"))?;
+                let y = args.get("y").and_then(Value::as_f64).ok_or_else(|| anyhow!("y?"))?;
+                self.target(args, from)?.window.set_outer_position(LogicalPosition::new(x, y));
+                Value::Null
+            }
+            "window.bounds" => {
+                let w = &self.target(args, from)?.window;
+                let sf = w.scale_factor();
+                let at = w.outer_position().map(|p| p.to_logical::<f64>(sf)).unwrap_or(LogicalPosition::new(0.0, 0.0));
+                let size = w.inner_size().to_logical::<f64>(sf);
+                json!({"x": at.x.round(), "y": at.y.round(), "width": size.width.round(), "height": size.height.round()})
+            }
+            // Moves the window with the pointer while its button is held (a frameless window's handle: on mousedown).
+            "window.drag" => {
+                self.target(args, from)?.window.drag_window().map_err(|e| anyhow!("can't move the window: {e}"))?;
+                Value::Null
+            }
+            // "normal", "below" (under other windows, like the desktop) or "above".
+            "window.setLayer" => {
+                let layer = s("layer").unwrap_or_default();
+                let w = &self.target(args, from)?.window;
+                match layer.as_str() {
+                    "normal" | "below" | "above" => {
+                        w.set_always_on_top(layer == "above");
+                        w.set_always_on_bottom(layer == "below");
+                    }
+                    _ => bail!("a window's layer is \"normal\", \"below\" or \"above\""),
+                }
                 Value::Null
             }
             "window.alwaysOnTop" => {

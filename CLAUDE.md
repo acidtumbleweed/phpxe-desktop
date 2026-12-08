@@ -30,7 +30,12 @@ webview: WebKitGTK 4.1 on Linux) + PHP's built-in server + a PHP library (php/sr
   StartupWMClass), but the GTK application id (a D-Bus name: a second process with it just exits) only for the installed
   copy of a single-instance app, never in `run` (a dev copy must start beside the installed one: xe-developer running
   its own clone) or for multi-instance apps; each window a wry WebView (`build_gtk` into
-  `default_vbox`), one `WebContext` (data in `{cache}/webview`). **Hung pages restart** (`watch_page`, the webkit2gtk
+  `default_vbox`), one `WebContext` (data in `{cache}/webview`). **Desktop windows** (`window.open` option `desktop` =
+  frameless + transparent + layer below + all workspaces + skip taskbar/pager + unfocused, each also alone; `Win.desktop`):
+  no manifest min size, the layer asked again 400 ms after showing (openbox loses it otherwise), `show()`/`target()`
+  prefer the app's own window over them; `window.move/bounds/drag/setLayer`, event `window.moved` (logical px);
+  manifest `window.backend` (x11|wayland → `gdk::set_allowed_backends` before the first window) and
+  `background.onStart` (a path GET with the token cookie once the server answers, `start_hook`). **Hung pages restart** (`watch_page`, the webkit2gtk
   crate for the WebKitGTK calls): a `run_javascript("0")` check every `CHECK_EVERY`, unanswered for `HUNG_FOR` (or
   WebKit's own is-web-process-responsive false that long) = `terminate_web_process`; web-process-terminated = `reload`. **Settings for app windows** (`settings.rs`, ~/.config/phpxe-desktop/settings.json or $PHPXE_SETTINGS; edited by xe-control through `settings set/env`): `apply()` in main before any thread, only for an app or `run`; options dmabuf (auto = off with NVIDIA's driver: black/frozen video windows), compositing, hardwareVideo (GST ranks), backend, `env` (only `ENV_PREFIXES`); a variable already in the environment wins; `applied()` names are removed from PHP's environment (server.rs) so its children see the computer's own. A new option = a field + a `plan()` branch + `command` set + README table + xe-control. `info --json` = what xe-control shows (keep its keys stable; `apps` = `apps_json()`: installed apps' requires + PHP fit, from each file's manifest). Page → `window.phpxe` (`assets/bridge.js`, injected
   only on the app's origin, top frame) → ipc → `App::command`. WebKit gives the ipc handler to EVERY frame, so each

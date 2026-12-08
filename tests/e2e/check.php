@@ -27,6 +27,8 @@ $want = [
     'js.second' => 'two',
     'js.secondWindow' => ['label' => 'two', 'windows' => ['main', 'two']],
     'js.afterClose' => ['main'],
+    'js.desktopWindow' => ['desktop' => true, 'size' => [180, 120]],
+    'js.badLayer' => 'ERROR a window\'s layer is "normal", "below" or "above"',
     'php.isDesktop' => true,
     'php.dataDir' => true,
     'php.clipboard' => 'from php',
