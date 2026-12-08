@@ -249,7 +249,8 @@ namespace PhpxeDesktop\Script
             unlink($link);
         }
         symlink($target, $link);
-        $record = ['id' => $m['id'], 'version' => $m['version'], 'file' => $target, 'system' => $system, 'files' => [$link], 'kind' => 'console', 'command' => $command];
+        $record = ['id' => $m['id'], 'version' => $m['version'], 'file' => $target, 'system' => $system, 'files' => [$link], 'kind' => 'console', 'command' => $command,
+            'name' => $m['name'] ?? $m['id'], 'requires' => (object) ($m['requires'] ?? [])];
         file_put_contents("$base/installed.json", json_encode($record, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES));
         if (!empty($m['install']['afterInstall']))
             hook($m, $places, $m['install']['afterInstall'], 'after install');

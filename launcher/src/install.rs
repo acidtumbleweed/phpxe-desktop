@@ -26,6 +26,11 @@ pub struct Installed {
     /// The command in ~/.local/bin (or /usr/local/bin).
     #[serde(default)]
     pub command: String,
+    /// The app's name and its manifest `requires`, so stores can tell what installed apps need without opening them.
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub requires: std::collections::BTreeMap<String, String>,
 }
 
 fn window_kind() -> String {
@@ -41,10 +46,14 @@ struct Places2 {
 }
 
 fn places(m: &Manifest, system: bool) -> Places2 {
+    places_of(&m.id, system)
+}
+
+fn places_of(id: &str, system: bool) -> Places2 {
     if system {
         let share = PathBuf::from("/usr/local/share");
         return Places2 {
-            base: PathBuf::from("/opt/phpxe-desktop").join(&m.id),
+            base: PathBuf::from("/opt/phpxe-desktop").join(id),
             bin: "/usr/local/bin".into(),
             applications: share.join("applications"),
             icons: share.join("icons/hicolor"),
@@ -54,7 +63,7 @@ fn places(m: &Manifest, system: bool) -> Places2 {
     let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/tmp"));
     let share = dirs::data_dir().unwrap_or_else(|| home.join(".local/share"));
     Places2 {
-        base: share.join("phpxe-desktop/apps").join(&m.id),
+        base: share.join("phpxe-desktop/apps").join(id),
         bin: home.join(".local/bin"),
         applications: share.join("applications"),
         icons: share.join("icons/hicolor"),
@@ -64,8 +73,16 @@ fn places(m: &Manifest, system: bool) -> Places2 {
 
 /// Is it installed (for this user first, else for everyone)?
 pub fn installed(m: &Manifest) -> Option<Installed> {
+    installed_id(&m.id)
+}
+
+/// The same by id (another app: `requires`).
+pub fn installed_id(id: &str) -> Option<Installed> {
+    if !crate::manifest::valid_id(id) {
+        return None;
+    }
     [false, true].into_iter().find_map(|system| {
-        let text = fs::read_to_string(places(m, system).base.join("installed.json")).ok()?;
+        let text = fs::read_to_string(places_of(id, system).base.join("installed.json")).ok()?;
         serde_json::from_str(&text).ok()
     })
 }
@@ -106,7 +123,7 @@ pub fn install(m: &Manifest, file: &Path, app: &Places, php: &Php, system: bool)
     files.push(link.clone());
 
     if m.is_console() {
-        let record = Installed { id: m.id.clone(), version: m.version.clone(), file: target.clone(), system, files, kind: m.kind.clone(), command: command.clone() };
+        let record = Installed { id: m.id.clone(), version: m.version.clone(), file: target.clone(), system, files, kind: m.kind.clone(), command: command.clone(), name: m.name.clone(), requires: m.requires.clone() };
         fs::write(p.base.join("installed.json"), serde_json::to_string_pretty(&record)?)?;
         if let Some(script) = &m.install.after_install {
             hook(m, app, php, script, "after install");
@@ -184,7 +201,7 @@ pub fn install(m: &Manifest, file: &Path, app: &Places, php: &Php, system: bool)
     files.push(desktop);
 
     refresh(&p);
-    let record = Installed { id: m.id.clone(), version: m.version.clone(), file: target.clone(), system, files, kind: m.kind.clone(), command: command.clone() };
+    let record = Installed { id: m.id.clone(), version: m.version.clone(), file: target.clone(), system, files, kind: m.kind.clone(), command: command.clone(), name: m.name.clone(), requires: m.requires.clone() };
     fs::write(p.base.join("installed.json"), serde_json::to_string_pretty(&record)?)?;
     // Start at login, unless the person already chose (a system install leaves it to each person: app.autostart).
     if m.background.autostart && !system && !crate::autostart::decided(m) {

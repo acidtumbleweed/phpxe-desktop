@@ -148,6 +148,7 @@ An app is a folder with a `phpxe-desktop.json`:
 | `php.ini` | php.ini settings, passed as `-d`. |
 | `php.workers` | How many requests PHP answers at once (default 4). |
 | `php.port` | A fixed port (default: one derived from the id, the same every run while it's free, so the window's localStorage stays). |
+| `requires` | What else it needs, by version range: `phpxe-desktop` (the installed command, for apps that run it) and other apps by id, e.g. `{"phpxe-desktop": ">=0.5.6", "com.acidtumbleweed.xeagent": "^0.2"}`. See [What an app needs](#what-an-app-needs). |
 | `window.*` | `title` (default: the page's `<title>`), `width`, `height`, `minWidth`, `minHeight`, `resizable`, `fullscreen`, `maximized`, `decorations`, `icon` (PNG or SVG), `background` (`#rrggbb` while loading), `contextMenu` (the browser's right-click menu; text fields always keep theirs), `thirdPartyCookies` (let other sites' frames inside the app keep cookies; WebKitGTK refuses them by default, and some embedded players need them to play). |
 | `env` | Environment for PHP. Values may use `{data}`, `{cache}`, `{app}`, `{home}`, `{downloads}`, `{version}` and `{hash}` (the package's hash; empty while developing). |
 | `mounts` | URL prefixes served from folders outside the app, such as `{"/uploads": "{data}/uploads"}`. Only files inside them are served; HTML/SVG/XML from them can't run scripts (sandboxed). |
@@ -319,6 +320,22 @@ sudo ./notes --install --system   # for everyone: /opt/phpxe-desktop/<id>/, /usr
 ```
 
 With `install.prompt` the first run offers to install it (once). Installing again, from a newer file, updates it.
+
+### What an app needs
+
+phpxe and the app's other packages are inside its file (its `vendor/`), and a bundled app carries its PHP. What can be
+missing is outside it, so the manifest says so:
+
+- `php.version` / `php.extensions`: the PHP a `system` app runs with (a bundled one is checked at build time).
+- `requires["phpxe-desktop"]`: the installed `phpxe-desktop` command, for apps that run it (xe-developer, xe-control).
+  The app's own launcher is the one it was built with; this is about the command on the `PATH`.
+- `requires["<app id>"]`: another app it talks to (its local API, its files), e.g. xe-agent.
+
+`doctor` lists them for an app folder with what's installed, and an app's start prints a note for each one that isn't
+met (it still starts). `installed.json` keeps the app's `name` and `requires`, so a store sees what installed apps need
+without opening them. Stores fetch them: xe-market installs or updates the apps and the command a new app or version
+needs before it, refuses a version whose needs clash with another installed app's, and warns before removing an app
+others need.
 
 ## Background apps
 

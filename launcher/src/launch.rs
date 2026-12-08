@@ -43,6 +43,10 @@ pub fn launch(l: Launch) -> Result<()> {
     if !problems.is_empty() {
         bail!("{} can't run with this PHP: {}", m.name, problems.join("; "));
     }
+    // What else it needs: a note only (the app may still work, and it can say so itself); stores fetch these.
+    for need in crate::requires::check(&m).iter().filter(|n| !n.ok) {
+        eprintln!("Note: {} needs {}", m.name, need.describe());
+    }
     let listener = app::control_listener(&control)?;
     let opts = server::Options { dev: l.dev, control: control.clone(), args: l.args.clone() };
     let server = server::start(&l.php, &m, &places, &opts)?;

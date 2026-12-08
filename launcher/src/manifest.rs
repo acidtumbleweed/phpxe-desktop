@@ -32,6 +32,11 @@ pub struct Manifest {
     pub start: String,
     #[serde(default)]
     pub php: PhpConfig,
+    /// What else the app needs, by version range: "phpxe-desktop" (the installed command, for apps that call it) and
+    /// other apps by id, e.g. {"phpxe-desktop": ">=0.5.5", "com.acidtumbleweed.xeagent": ">=0.2"}. PHP itself is
+    /// `php`. Stores (xe-market) fetch these before the app; `doctor` and the app's own start say what's missing.
+    #[serde(default)]
+    pub requires: BTreeMap<String, String>,
     #[serde(default)]
     pub window: WindowConfig,
     /// Environment for PHP: values may use {data}, {cache}, {app}, {home}, {downloads}, {version}, {hash}.
@@ -248,10 +253,7 @@ impl Manifest {
     }
 
     pub fn check(&self) -> Result<()> {
-        let id_ok = !self.id.is_empty()
-            && self.id.len() <= 100
-            && self.id.split('.').all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'));
-        if !id_ok {
+        if !valid_id(&self.id) {
             bail!("\"id\" must be like \"com.example.notes\": letters, digits, dashes, underscores and dots");
         }
         if self.name.trim().is_empty() {
@@ -276,6 +278,17 @@ impl Manifest {
         }
         if !self.php.version.is_empty() && !crate::version::valid(&self.php.version) {
             bail!("\"php.version\" must be a range like \">=8.2\" or \"^8.3\"");
+        }
+        for (name, range) in &self.requires {
+            if name == "php" || name == "phpxe" {
+                bail!("\"requires\": {name} isn't a requirement here (PHP is \"php.version\"; phpxe is inside the app's vendor)");
+            }
+            if name != crate::requires::COMMAND && (name == &self.id || !valid_id(name)) {
+                bail!("\"requires\": \"{name}\" is \"phpxe-desktop\" or another app's id (like \"com.example.notes\")");
+            }
+            if !crate::version::valid(range) {
+                bail!("\"requires\": \"{name}\" needs a version range like \">=0.5\" or \"^1.2\" (not \"{range}\")");
+            }
         }
         for p in [&self.docroot, &self.entry] {
             if !clean_relative(p) {
@@ -377,6 +390,11 @@ impl Places {
     }
 }
 
+/// An app id: "com.example.notes" (letters, digits, dashes, underscores; dots between).
+pub fn valid_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 100 && id.split('.').all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -409,5 +427,17 @@ mod tests {
             hash: "ab".into(),
         };
         assert_eq!(places.expand("{data}/storage:{app}:{version}-{hash}"), "/d/storage:/a:1.0-ab");
+    }
+
+    #[test]
+    fn requires() {
+        let ok = |r: &str| Manifest::parse(&format!(r#"{{"id": "a.b", "name": "x", "requires": {r}}}"#)).is_ok();
+        assert!(ok(r#"{"phpxe-desktop": ">=0.5.5", "com.example.agent": "^0.2"}"#));
+        assert!(ok(r#"{"phpxe-desktop": ">=0.5 <0.7 || ^1.0"}"#));
+        assert!(!ok(r#"{"phpxe-desktop": "newest"}"#), "a range");
+        assert!(!ok(r#"{"php": ">=8.2"}"#), "PHP is php.version");
+        assert!(!ok(r#"{"phpxe": ">=1"}"#), "phpxe is in vendor");
+        assert!(!ok(r#"{"a.b": ">=1"}"#), "not itself");
+        assert!(!ok(r#"{"../x": ">=1"}"#), "an id");
     }
 }

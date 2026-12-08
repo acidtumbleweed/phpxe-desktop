@@ -35,7 +35,7 @@ fn same_file(a: &Path, b: &Path) -> bool {
 }
 
 /// The `phpxe-desktop` the shell finds first, if any.
-fn on_path() -> Option<PathBuf> {
+pub fn on_path() -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     std::env::split_paths(&path).map(|d| d.join(NAME)).find(|p| p.is_file())
 }

@@ -886,6 +886,9 @@ fn doctor(args: &[&str]) -> Result<()> {
                 if let Some(icon) = &m.window.icon {
                     println!("{}its icon {}", ok(dir.join(icon).is_file()), icon);
                 }
+                for need in crate::requires::check(&m) {
+                    println!("{}needs {}", ok(need.ok), need.describe());
+                }
                 for dep in ["vendor/autoload.php"] {
                     if dir.join("composer.json").exists() {
                         println!("{}{dep}{}", ok(dir.join(dep).exists()), if dir.join(dep).exists() { "" } else { " (composer install)" });
