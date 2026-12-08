@@ -324,7 +324,8 @@ With `install.prompt` the first run offers to install it (once). Installing agai
 ### What an app needs
 
 phpxe and the app's other packages are inside its file (its `vendor/`), and a bundled app carries its PHP. What can be
-missing is outside it, so the manifest says so:
+missing is outside it, so the manifest says so (`requires` is read from phpxe-desktop 0.5.7 on: an older one refuses
+the key, so build such an app with 0.5.7 or newer):
 
 - `php.version` / `php.extensions`: the PHP a `system` app runs with (a bundled one is checked at build time).
 - `requires["phpxe-desktop"]`: the installed `phpxe-desktop` command, for apps that run it (xe-developer, xe-control).
