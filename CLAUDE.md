@@ -45,6 +45,9 @@ webview: WebKitGTK 4.1 on Linux) + PHP's built-in server + a PHP library (php/sr
   → the same `App::command` with `trusted = true`. **A new command** = a branch in `App::command` + bridge.js (if
   pages get it) + `Desktop.php` (if PHP gets it) + README tables + the e2e app. Pages may never open files/programs
   (`shell.open` is http(s)/mailto for them); keep that line.
+- **Opening at a page**: `--phpxe-page=/path` / `--page=` (`launch::page_option`, `app_page` = a path of the app
+  only): the first start's `start`; a second start's `app.activate` → `App::go_to` (main window `load_url`, then
+  `show`). `Server::first_url` keeps a `#fragment` after the token. e2e: tests/e2e/page.
 - **The tool installs itself** (`setup.rs`): `setup` copies the running file to ~/.local/bin (or /usr/local/bin,
   `--system`) by temp name + rename, `update` = `download()` (public URL, then `gh`: the repo is private) + `verify()`
   (.sha256) + the same install; no command from a file that isn't the installed one = `offer()` (tty prompt, else an rfd
