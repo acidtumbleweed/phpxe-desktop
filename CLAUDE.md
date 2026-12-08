@@ -47,7 +47,7 @@ webview: WebKitGTK 4.1 on Linux) + PHP's built-in server + a PHP library (php/sr
   (`shell.open` is http(s)/mailto for them); keep that line.
 - **Opening at a page**: `--phpxe-page=/path` / `--page=` (`launch::page_option`, `app_page` = a path of the app
   only): the first start's `start`; a second start's `app.activate` → `App::go_to` (main window `load_url`, then
-  `show`). `Server::first_url` keeps a `#fragment` after the token. e2e: tests/e2e/page.
+  `show`). `Server::first_url` keeps a `#fragment` after the token. **App windows stay on the app** (load-changed in `App::open`, `stays_in_app`): a navigation off the app (link, script) is stopped and opened in the browser; a redirect off it is only stopped; browser windows are exempt. e2e: tests/e2e/page (also an open redirect).
 - **The tool installs itself** (`setup.rs`): `setup` copies the running file to ~/.local/bin (or /usr/local/bin,
   `--system`) by temp name + rename, `update` = `download()` (public URL, then `gh`: the repo is private) + `verify()`
   (.sha256) + the same install; no command from a file that isn't the installed one = `offer()` (tty prompt, else an rfd

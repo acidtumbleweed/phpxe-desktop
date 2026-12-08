@@ -332,6 +332,12 @@ backslashes); the first start opens that page, and a second start sends the runn
 it forward. A `#fragment` is kept, so hash-routed pages work (the window gets a `hashchange`). Apps built before
 0.5.12 ignore it and simply open.
 
+An app's windows stay on the app: a link or script that goes to another site opens it in the person's browser instead,
+and a server redirect to another site (an open redirect, say) is stopped, so neither `--page` nor a widget can land the
+window on someone else's page. Windows opened with `browser: true` are for another site and are left alone. Still,
+`--page` lets another program open any page of your app while it's signed in, so a page should never change anything
+just by being opened: do changes with POST and a CSRF token.
+
 ### What an app needs
 
 phpxe and the app's other packages are inside its file (its `vendor/`), and a bundled app carries its PHP. What can be

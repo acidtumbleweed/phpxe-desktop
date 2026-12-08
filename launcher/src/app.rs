@@ -471,7 +471,21 @@ impl App {
             use webkit2gtk::{LoadEvent, WebViewExt};
             use wry::WebViewExtUnix;
             let p = self.proxy.clone();
-            webview.webview().connect_load_changed(move |_, e| {
+            let origin = self.origin.clone();
+            webview.webview().connect_load_changed(move |v, e| {
+                // The app's windows stay on the app. A link or script going to another site opens in the person's
+                // browser; a server redirect off the app (an open redirect, say a path a widget or --page asked for)
+                // is only stopped. Browser windows were opened on another site on purpose and are left alone.
+                if !browser && matches!(e, LoadEvent::Started | LoadEvent::Redirected) {
+                    let to = v.uri().map(|u| u.to_string()).unwrap_or_default();
+                    if !stays_in_app(&to, &origin) {
+                        v.stop_loading();
+                        if e == LoadEvent::Started {
+                            open_outside(&to);
+                        }
+                        return;
+                    }
+                }
                 if e == LoadEvent::Committed {
                     let _ = p.send_event(UserEvent::Ready { window: id });
                 }
@@ -831,6 +845,11 @@ fn browser_url(url: &str) -> bool {
 
 fn same_origin(url: &str, origin: &str) -> bool {
     url == origin || url.starts_with(&format!("{origin}/")) || url.starts_with(&format!("{origin}?")) || url.starts_with(&format!("{origin}#"))
+}
+
+/// Whether a window of the app may show `url`: the app's own pages, or a blank page.
+fn stays_in_app(url: &str, origin: &str) -> bool {
+    url.is_empty() || url == "about:blank" || same_origin(url, origin)
 }
 
 fn open_outside(url: &str) {
