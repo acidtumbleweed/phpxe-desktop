@@ -68,6 +68,8 @@ struct Win {
     browser: bool,
     /// Not shown yet: it appears once its page has committed (`UserEvent::Ready`).
     waiting: bool,
+    /// `window.focus` came before it was shown: it takes the focus when it appears.
+    focus_when_shown: bool,
     /// normal | below | above, asked again when it's first shown.
     layer: String,
 }
@@ -245,6 +247,9 @@ impl App {
                         w.waiting = false;
                         w.window.set_visible(true);
                         keep_layer(&w.window, &w.layer);
+                        if w.focus_when_shown {
+                            w.window.set_focus();
+                        }
                     }
                 }
             }
@@ -459,7 +464,7 @@ impl App {
         if cfg.third_party_cookies {
             allow_third_party_cookies(&webview);
         }
-        self.windows.insert(id, Win { window, webview, label: label.clone(), desktop, browser, key, waiting: true, layer: layer.to_string() });
+        self.windows.insert(id, Win { window, webview, label: label.clone(), desktop, browser, key, waiting: true, focus_when_shown: false, layer: layer.to_string() });
         Ok(label)
     }
 
@@ -613,9 +618,15 @@ impl App {
                 Value::Null
             }
             "window.focus" => {
-                let w = self.target(args, from)?;
-                w.window.set_minimized(false);
-                w.window.set_focus();
+                let id = self.target(args, from)?.window.id();
+                let w = self.windows.get_mut(&id).expect("just found");
+                if w.waiting {
+                    // Focusing (gtk_window_present) would show it now, blank: it takes the focus when it appears.
+                    w.focus_when_shown = true;
+                } else {
+                    w.window.set_minimized(false);
+                    w.window.set_focus();
+                }
                 Value::Null
             }
             "window.reload" => {
