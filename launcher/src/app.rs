@@ -23,6 +23,8 @@ const BRIDGE: &str = include_str!("../assets/bridge.js");
 pub type Reply = mpsc::Sender<std::result::Result<Value, String>>;
 
 pub enum UserEvent {
+    /// A new window's page has committed (or `SHOW_ANYWAY` passed): time to show it.
+    Ready { window: WindowId },
     /// A page called window.phpxe.
     Ipc { window: WindowId, url: String, body: String },
     /// PHP (or a second start of the app) asked for something.
@@ -62,6 +64,10 @@ struct Win {
     /// carry it: WebKit hands the message handler to every frame, so a framed page from another site (an ad, a player)
     /// could otherwise post commands, and the message only says which window it came from, not which frame.
     key: String,
+    /// Not shown yet: it appears once its page has committed (`UserEvent::Ready`).
+    waiting: bool,
+    /// normal | below | above, asked again when it's first shown.
+    layer: String,
 }
 
 struct App {
@@ -231,6 +237,15 @@ fn fatal(title: &str, message: &str) {
 impl App {
     fn handle(&mut self, e: UserEvent, target: &EventLoopWindowTarget<UserEvent>, flow: &mut ControlFlow) {
         match e {
+            UserEvent::Ready { window } => {
+                if let Some(w) = self.windows.get_mut(&window) {
+                    if w.waiting {
+                        w.waiting = false;
+                        w.window.set_visible(true);
+                        keep_layer(&w.window, &w.layer);
+                    }
+                }
+            }
             UserEvent::Ipc { window, url, body } => {
                 // Only the app's own pages may call (a page from elsewhere never gets the bridge, but be sure).
                 if !same_origin(&url, &self.origin) {
@@ -305,8 +320,12 @@ impl App {
 
     /// Brings the app forward: its main window (or any), else a new main window on the start page.
     fn show(&mut self, target: &EventLoopWindowTarget<UserEvent>) -> Result<()> {
-        let app_window = self.windows.values().find(|w| w.label == "main").or_else(|| self.windows.values().find(|w| !w.desktop));
-        if let Some(w) = app_window {
+        let id = self.windows.iter().find(|(_, w)| w.label == "main").or_else(|| self.windows.iter().find(|(_, w)| !w.desktop)).map(|(id, _)| *id);
+        if let Some(w) = id.and_then(|id| self.windows.get_mut(&id)) {
+            if w.waiting {
+                w.waiting = false;
+                keep_layer(&w.window, &w.layer);
+            }
             w.window.set_visible(true);
             w.window.set_minimized(false);
             w.window.set_focus();
@@ -345,7 +364,10 @@ impl App {
         }
         let transparent = flag("transparent", desktop);
         let skip_taskbar = flag("skipTaskbar", desktop);
+        // Hidden until its page has committed (`UserEvent::Ready`): a WebKit view drawn before its web process is up
+        // holds the whole UI thread for up to half a second, every window, waiting for a first frame.
         let mut wb = WindowBuilder::new()
+            .with_visible(false)
             .with_title(&title)
             .with_inner_size(LogicalSize::new(num("width", cfg.width), num("height", cfg.height)))
             .with_resizable(flag("resizable", cfg.resizable || desktop))
@@ -373,22 +395,6 @@ impl App {
         let window = wb.build(target).context("the window")?;
         if skip_taskbar {
             gtk::prelude::GtkWindowExt::set_skip_pager_hint(window.gtk_window(), true);
-        }
-        // Asked for while the window is being shown, the layer can reach the window manager before it manages the
-        // window and be lost (openbox): ask again once it has had time to.
-        if layer != "normal" {
-            use gtk::prelude::GtkWindowExt;
-            let below = layer == "below";
-            let w = window.gtk_window().clone();
-            let again = move || {
-                if below {
-                    w.set_keep_below(true);
-                } else {
-                    w.set_keep_above(true);
-                }
-            };
-            again();
-            gtk::glib::timeout_add_local_once(std::time::Duration::from_millis(400), again);
         }
         let id = window.id();
 
@@ -429,10 +435,24 @@ impl App {
         let vbox = window.default_vbox().ok_or_else(|| anyhow!("the window has no room for a page"))?;
         let webview = builder.build_gtk(vbox).context("the page")?;
         watch_page(&webview);
+        {
+            use webkit2gtk::{LoadEvent, WebViewExt};
+            use wry::WebViewExtUnix;
+            let p = self.proxy.clone();
+            webview.webview().connect_load_changed(move |_, e| {
+                if e == LoadEvent::Committed {
+                    let _ = p.send_event(UserEvent::Ready { window: id });
+                }
+            });
+            let p = self.proxy.clone();
+            gtk::glib::timeout_add_local_once(SHOW_ANYWAY, move || {
+                let _ = p.send_event(UserEvent::Ready { window: id });
+            });
+        }
         if cfg.third_party_cookies {
             allow_third_party_cookies(&webview);
         }
-        self.windows.insert(id, Win { window, webview, label: label.clone(), desktop, key });
+        self.windows.insert(id, Win { window, webview, label: label.clone(), desktop, key, waiting: true, layer: layer.to_string() });
         Ok(label)
     }
 
@@ -892,6 +912,29 @@ fn allow_third_party_cookies(webview: &WebView) {
     if let Some(cookies) = webview.webview().website_data_manager().and_then(|m| m.cookie_manager()) {
         cookies.set_accept_policy(CookieAcceptPolicy::Always);
     }
+}
+
+/// A window whose page hasn't committed by then (a slow first answer, an error) is shown all the same.
+const SHOW_ANYWAY: Duration = Duration::from_secs(3);
+
+/// Keeps a window below or above the others. Asked for while the window is being shown, the layer can reach the
+/// window manager before it manages the window and be lost (openbox): it's asked again once it has had time to.
+fn keep_layer(window: &Window, layer: &str) {
+    if layer == "normal" {
+        return;
+    }
+    use gtk::prelude::GtkWindowExt;
+    let below = layer == "below";
+    let w = window.gtk_window().clone();
+    let again = move || {
+        if below {
+            w.set_keep_below(true);
+        } else {
+            w.set_keep_above(true);
+        }
+    };
+    again();
+    gtk::glib::timeout_add_local_once(Duration::from_millis(400), again);
 }
 
 /// A page whose process hangs (a media decoder that locked up, a script that never returns) or crashes would leave a
