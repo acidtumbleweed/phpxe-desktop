@@ -68,8 +68,8 @@ webview: WebKitGTK 4.1 on Linux) + PHP's built-in server + a PHP library (php/sr
   endorsement v1\n<signer>\n">` lines in the .sig (from env PHPXE_SIGNING_ENDORSEMENTS + `<key file>.endorsements`,
   checked when signing); `verify` accepts a signer the given key endorsed. xe-market pins each app's keys.
 - **Install** (`install.rs`, Linux): copy + `~/.local/bin` symlink + .desktop (`exec_quote`) + hicolor icon + mime
-  XML, all listed in `installed.json` (+ the app's `name` and `requires`, read by xe-market/xe-control; script.php writes
-  the same) so `--uninstall` removes exactly those; **requires** (`requires.rs`: `phpxe-desktop` = the command on the
+  XML, all listed in `installed.json` (+ the app's `name`, `requires` and `offers` (manifest: what it offers other apps by their id, e.g. xe-widget's
+  widgets, read without starting it), read by xe-market/xe-control/xe-widget; script.php writes the same) so `--uninstall` removes exactly those; **requires** (`requires.rs`: `phpxe-desktop` = the command on the
   PATH, else app ids via `installed_id`) is checked by `doctor` and noted at start, never fetched here (stores do); `--system` = /opt + /usr/local (root).
 - Tests (must stay green): `cd launcher && cargo test`; `tests/e2e.sh launcher/target/release/phpxe-desktop` (needs
   xvfb-run, dbus-launch, php: builds tests/e2e/app, runs every bridge/control call, install/uninstall, a bundled PHP;

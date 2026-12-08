@@ -37,6 +37,8 @@ for f in "$HOME/.local/bin/phpxe-desktop-e2e" "$HOME/.local/share/applications/d
     if [ -e "$f" ]; then echo "ok   $f"; else echo "FAIL missing $f"; fail=1; fi
 done
 grep -q '^MimeType=application/x-phpxe-e2e;$' "$HOME/.local/share/applications/dev.phpxe.e2e.desktop" && echo "ok   MimeType" || { echo "FAIL MimeType"; fail=1; }
+php -r '$r = json_decode(file_get_contents($argv[1]), true); exit(($r["offers"]["dev.phpxe.other"]["widgets"][0]["name"] ?? "") === "clock" ? 0 : 1);' "$HOME/.local/share/phpxe-desktop/apps/dev.phpxe.e2e/installed.json" \
+    && echo "ok   installed.json keeps offers" || { echo "FAIL installed.json offers"; fail=1; }
 "$work/e2e" --where | grep -q "installed:" && echo "ok   --where knows" || { echo "FAIL --where"; fail=1; }
 "$bin" info --json | grep -q '"id": "dev.phpxe.e2e"' && echo "ok   info --json lists it" || { echo "FAIL info --json apps"; fail=1; }
 echo "== uninstall"

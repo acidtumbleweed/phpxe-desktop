@@ -6,6 +6,7 @@
     "env": { "E2E_REPORT": "{data}/report.json" },
     "mounts": { "/files": "{data}/files" },
     "folders": ["{data}/files"],
+    "offers": { "dev.phpxe.other": { "widgets": [{ "name": "clock", "kind": "html" }] } },
     "build": { "mode": "system", "exclude": ["*.md"] },
     "install": {
         "categories": ["Development"],

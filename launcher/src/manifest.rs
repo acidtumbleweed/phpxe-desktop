@@ -7,6 +7,9 @@ use std::path::{Path, PathBuf};
 
 pub const FILE: &str = "phpxe-desktop.json";
 
+/// The most `offers` may weigh as JSON: it's copied into installed.json, which stores read for every app.
+pub const MAX_OFFERS: usize = 64 * 1024;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Manifest {
@@ -65,6 +68,10 @@ pub struct Manifest {
     /// requests that carry it through to the entry. The app decides what each caller may do.
     #[serde(default)]
     pub local_api: Vec<String>,
+    /// What this app offers other apps, by their id, e.g. {"com.acidtumbleweed.xewidget": {"widgets": [...]}}: copied
+    /// as it is into installed.json, so those apps can see it without starting this one. Each app reads its own entry.
+    #[serde(default)]
+    pub offers: BTreeMap<String, serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -280,6 +287,14 @@ impl Manifest {
                 bail!("\"background.onStart\" is a path of the app, like \"/start\"");
             }
         }
+        for (id, v) in &self.offers {
+            if !valid_id(id) || !v.is_object() {
+                bail!("\"offers\" is {{\"<another app's id>\": {{...}}}}: \"{id}\" isn't an app id with an object");
+            }
+        }
+        if serde_json::to_string(&self.offers)?.len() > MAX_OFFERS {
+            bail!("\"offers\" is over {} KB", MAX_OFFERS >> 10);
+        }
         if !matches!(self.window.backend.as_deref(), None | Some("x11") | Some("wayland")) {
             bail!("\"window.backend\" is \"x11\" or \"wayland\"");
         }
@@ -455,5 +470,15 @@ mod tests {
         assert!(!ok(r#"{"phpxe": ">=1"}"#), "phpxe is in vendor");
         assert!(!ok(r#"{"a.b": ">=1"}"#), "not itself");
         assert!(!ok(r#"{"../x": ">=1"}"#), "an id");
+    }
+
+    #[test]
+    fn offers() {
+        let ok = |o: &str| Manifest::parse(&format!(r#"{{"id": "a.b", "name": "x", "offers": {o}}}"#)).is_ok();
+        assert!(ok(r#"{"com.acidtumbleweed.xewidget": {"widgets": [{"name": "clock"}]}}"#));
+        assert!(!ok(r#"{"com.acidtumbleweed.xewidget": ["clock"]}"#), "an object");
+        assert!(!ok(r#"{"../x": {}}"#), "an id");
+        let big = "x".repeat(MAX_OFFERS);
+        assert!(!ok(&format!(r#"{{"c.d": {{"text": "{big}"}}}}"#)), "small");
     }
 }

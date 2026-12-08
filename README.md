@@ -159,6 +159,7 @@ An app is a folder with a `phpxe-desktop.json`:
 | `singleInstance` | A second start goes to the running app (default `true`). |
 | `background.*` | `tray` (an icon in the tray with Open and Quit; closing the last window leaves it running there), `keepRunning` (default: `tray`; without a tray, closing minimises instead), `autostart` (start at login without a window, from the install on; the person can switch it off), `onStart` (a path of the app, such as `/start`, that the launcher GETs once the server is up, with or without a window: for work that has to happen at every start, like opening desktop widgets). See [Background apps](#background-apps). |
 | `localApi` | URL prefixes other programs of the same OS user may call, such as `["/v1/"]`. See [A local API](#a-local-api). |
+| `offers` | What the app offers other apps, by their id: `{"com.acidtumbleweed.xewidget": {"widgets": [...]}}`. Copied as it is into installed.json when it's installed, so those apps can see it without starting this one (each reads its own entry; up to 64 KB). |
 | `build.mode` | `bundled` (PHP inside the file) or `system` (this computer's PHP, from the runtime config); console apps also `script` (one PHP file). |
 | `build.runtime` | The PHP to bundle: a runtime name, a folder, a `.tar.gz`, or a php binary. By default, the newest stored runtime that fits. |
 | `build.before` | Commands run in the app folder before packaging. |
@@ -336,7 +337,7 @@ the key, so build such an app with 0.5.7 or newer):
 - `requires["<app id>"]`: another app it talks to (its local API, its files), e.g. xe-agent.
 
 `doctor` lists them for an app folder with what's installed, and an app's start prints a note for each one that isn't
-met (it still starts). `installed.json` keeps the app's `name` and `requires`, so a store sees what installed apps need
+met (it still starts). `installed.json` keeps the app's `name`, `requires` and `offers`, so a store sees what installed apps need
 without opening them. Stores fetch them: xe-market installs or updates the apps and the command a new app or version
 needs before it, refuses a version whose needs clash with another installed app's, and warns before removing an app
 others need. `info --json` lists every installed app with its needs checked here (`apps`: `needs` = each requirement
