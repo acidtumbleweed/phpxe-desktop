@@ -16,7 +16,7 @@ $want = [
     'js.event' => ['from' => 'php'],
     'js.shellFile' => 'ERROR a page can open web addresses (http, https, mailto); files are opened from PHP',
     'js.devtools' => 'ERROR the inspector is only there while developing (phpxe-desktop run)',
-    'js.openOther' => 'ERROR a window shows the app\'s own pages: "https://example.com/" isn\'t one (use shell.open for other addresses)',
+    'js.openOther' => 'ERROR a window shows the app\'s own pages: "https://example.com/" isn\'t one (use shell.open for other addresses, or {browser: true} for an http(s) page in a window)',
     'js.mount' => 'mounted',
     'js.framedCall' => 'from js',
     'js.mountRange' => '206 oun',
@@ -29,6 +29,9 @@ $want = [
     'js.afterClose' => ['main'],
     'js.desktopWindow' => ['desktop' => true, 'size' => [180, 120]],
     'js.badLayer' => 'ERROR a window\'s layer is "normal", "below" or "above"',
+    'js.browserWindow' => ['browser' => true, 'own' => false],
+    'js.elsewhereRefused' => fn ($v) => is_string($v) && str_starts_with($v, 'ERROR a window shows the app\'s own pages'),
+    'js.browserFileRefused' => fn ($v) => is_string($v) && str_starts_with($v, 'ERROR a window shows the app\'s own pages'),
     'php.isDesktop' => true,
     'php.dataDir' => true,
     'php.clipboard' => 'from php',
@@ -50,8 +53,8 @@ foreach ($want as $k => $v) {
     $got = $flat[$k] ?? null;
     if ($k === 'js.secondWindow' && is_array($got['windows'] ?? null))
         sort($got['windows']);
-    $ok = $got === $v;
-    echo ($ok ? 'ok   ' : 'FAIL ') . $k . ($ok ? '' : ': ' . json_encode($got) . ' (wanted ' . json_encode($v) . ')') . "\n";
+    $ok = $v instanceof Closure ? $v($got) : $got === $v;
+    echo ($ok ? 'ok   ' : 'FAIL ') . $k . ($ok ? '' : ': ' . json_encode($got) . ($v instanceof Closure ? '' : ' (wanted ' . json_encode($v) . ')')) . "\n";
     $fails += $ok ? 0 : 1;
 }
 exit($fails ? 1 : 0);

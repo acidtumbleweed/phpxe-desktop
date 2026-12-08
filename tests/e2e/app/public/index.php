@@ -103,6 +103,16 @@ if ($path === '/second') {
     return {desktop: l.find(w => w.label === 'widget')?.desktop, size: [b.width, b.height]};
   });
   await t('badLayer', () => phpxe.window.setLayer('sideways'));
+  // Another site in a window of its own (a web project's server): only with browser, only http(s).
+  const elsewhere = `http://localhost:${location.port}/files/hello.txt`;
+  await t('browserWindow', async () => {
+    await phpxe.window.open(elsewhere, {label: 'site', browser: true, width: 400, height: 300});
+    const l = await phpxe.window.list();
+    await phpxe.window.close({label: 'site'});
+    return {browser: l.find(w => w.label === 'site')?.browser, own: l.find(w => w.label === 'main')?.browser};
+  });
+  await t('elsewhereRefused', () => phpxe.window.open(elsewhere, {label: 'nope'}));
+  await t('browserFileRefused', () => phpxe.window.open('file:///etc/passwd', {label: 'nope', browser: true}));
   // A file picker and a notification (tests/e2e/session.sh answers the picker with Escape, or picks a file).
   await t('pickCancel', () => phpxe.dialog.open({title: 'e2e cancel', multiple: true}));
   await t('pickFile', () => phpxe.dialog.open({title: 'e2e pick', filters: [{name: 'Text', extensions: ['txt']}]}));

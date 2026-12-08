@@ -468,6 +468,15 @@ Open, a second start, `app.activate`) shows its own window, never one of them. W
 kept below others, so an app with desktop windows sets `window.backend` to `x11` (XWayland). xe-widget
 is built this way.
 
+### Browser windows
+
+`phpxe.window.open('http://127.0.0.1:8123/', {browser: true, label: 'site'})` shows another site in a window of the
+app: a web project's own server while it's being made (xe-developer's Preview), a local tool's page. Only http(s)
+addresses; without `browser`, a window only shows the app's own pages. The page gets no `window.phpxe` and can't call
+the app (the bridge runs only on the app's own origin, and only with its window's key); its title becomes the window's,
+the right-click menu and the inspector are the browser's own, and `window.list` marks it `browser: true`. Showing the
+app never brings one forward. `window.reload` / `window.focus` / `window.close` with its `label` work on it as usual.
+
 The windows behave like an app's:
 
 - Links to other sites open in the browser.

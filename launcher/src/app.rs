@@ -64,6 +64,8 @@ struct Win {
     /// carry it: WebKit hands the message handler to every frame, so a framed page from another site (an ad, a player)
     /// could otherwise post commands, and the message only says which window it came from, not which frame.
     key: String,
+    /// Shows another site (`window.open` with `browser`): its title follows the page's.
+    browser: bool,
     /// Not shown yet: it appears once its page has committed (`UserEvent::Ready`).
     waiting: bool,
     /// normal | below | above, asked again when it's first shown.
@@ -281,8 +283,8 @@ impl App {
                 }
             }
             UserEvent::Title { window, title } => {
-                if self.m.window.title.is_none() {
-                    if let Some(w) = self.windows.get(&window) {
+                if let Some(w) = self.windows.get(&window).filter(|w| self.m.window.title.is_none() || w.browser) {
+                    {
                         w.window.set_title(if title.trim().is_empty() { &self.m.name } else { &title });
                     }
                 }
@@ -320,7 +322,7 @@ impl App {
 
     /// Brings the app forward: its main window (or any), else a new main window on the start page.
     fn show(&mut self, target: &EventLoopWindowTarget<UserEvent>) -> Result<()> {
-        let id = self.windows.iter().find(|(_, w)| w.label == "main").or_else(|| self.windows.iter().find(|(_, w)| !w.desktop)).map(|(id, _)| *id);
+        let id = self.windows.iter().find(|(_, w)| w.label == "main").or_else(|| self.windows.iter().find(|(_, w)| !w.desktop && !w.browser)).map(|(id, _)| *id);
         if let Some(w) = id.and_then(|id| self.windows.get_mut(&id)) {
             if w.waiting {
                 w.waiting = false;
@@ -342,9 +344,14 @@ impl App {
             format!("{}{}", self.origin, url)
         } else if same_origin(url, &self.origin) {
             url.to_string()
+        } else if browser_url(url) && opts.get("browser").and_then(Value::as_bool).unwrap_or(false) {
+            // A browser window: another site (a web project's own server, say), shown as it is. No bridge reaches it
+            // (bridge.js only runs on the app's own origin) and it has no key, so it can't call the app.
+            url.to_string()
         } else {
-            bail!("a window shows the app's own pages: \"{url}\" isn't one (use shell.open for other addresses)");
+            bail!("a window shows the app's own pages: \"{url}\" isn't one (use shell.open for other addresses, or {{browser: true}} for an http(s) page in a window)");
         };
+        let browser = !same_origin(&url, &self.origin);
         self.opened += 1;
         let label = label.unwrap_or_else(|| format!("window-{}", self.opened));
         if self.windows.values().any(|w| w.label == label) {
@@ -411,7 +418,7 @@ impl App {
         let builder = WebViewBuilder::new_with_web_context(&mut self.context)
             .with_url(&url)
             .with_initialization_script(bridge)
-            .with_devtools(self.dev)
+            .with_devtools(self.dev || browser)
             .with_clipboard(true)
             .with_background_color(background)
             .with_transparent(transparent)
@@ -452,7 +459,7 @@ impl App {
         if cfg.third_party_cookies {
             allow_third_party_cookies(&webview);
         }
-        self.windows.insert(id, Win { window, webview, label: label.clone(), desktop, key, waiting: true, layer: layer.to_string() });
+        self.windows.insert(id, Win { window, webview, label: label.clone(), desktop, browser, key, waiting: true, layer: layer.to_string() });
         Ok(label)
     }
 
@@ -467,7 +474,7 @@ impl App {
         self.windows
             .values()
             .find(|w| w.label == "main")
-            .or_else(|| self.windows.values().find(|w| !w.desktop))
+            .or_else(|| self.windows.values().find(|w| !w.desktop && !w.browser))
             .or_else(|| self.windows.values().next())
             .ok_or_else(|| anyhow!("there's no window"))
     }
@@ -545,7 +552,7 @@ impl App {
                 Value::Null
             }
             "window.list" => json!(
-                self.windows.values().map(|w| json!({"label": w.label, "title": w.window.title(), "url": w.webview.url().unwrap_or_default(), "desktop": w.desktop})).collect::<Vec<_>>()
+                self.windows.values().map(|w| json!({"label": w.label, "title": w.window.title(), "url": w.webview.url().unwrap_or_default(), "desktop": w.desktop, "browser": w.browser})).collect::<Vec<_>>()
             ),
             "window.setTitle" => {
                 self.target(args, from)?.window.set_title(&s("title").unwrap_or_default());
@@ -782,6 +789,11 @@ impl App {
 }
 
 /// "http://127.0.0.1:4000/x" is on "http://127.0.0.1:4000".
+/// An address a browser window may show: http(s), nothing else (no file:, no data:, no app schemes).
+fn browser_url(url: &str) -> bool {
+    (url.starts_with("http://") || url.starts_with("https://")) && !url.chars().any(|c| c.is_control() || c.is_whitespace())
+}
+
 fn same_origin(url: &str, origin: &str) -> bool {
     url == origin || url.starts_with(&format!("{origin}/")) || url.starts_with(&format!("{origin}?")) || url.starts_with(&format!("{origin}#"))
 }
