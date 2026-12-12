@@ -348,7 +348,7 @@ the key, so build such an app with 0.5.7 or newer):
 - `requires["phpxe-desktop"]`: the installed `phpxe-desktop` command, for apps that run it (xe-developer, xe-control).
   The app's own launcher is the one it was built with; this is about the command on the `PATH`. When the shared
   command doesn't fit but a version kept side by side does (`~/.local/share/phpxe-desktop/versions/<version>/phpxe-desktop`,
-  put there by xe-market), the app runs with that copy first on its `PATH` (and in `PHPXE_DESKTOP_COMMAND`), so every
+  put there by xe-market with `phpxe-desktop update --version v<x> --keep`, removed with `update --forget <x>`), the app runs with that copy first on its `PATH` (and in `PHPXE_DESKTOP_COMMAND`), so every
   app gets a version it was made for. `info --json` lists them (`commands`: `shared`, `stored`). The phpxe library
   needs nothing: each app carries its own copy in its file.
 - `requires["<app id>"]`: another app it talks to (its local API, its files), e.g. xe-agent.

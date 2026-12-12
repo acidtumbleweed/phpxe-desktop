@@ -112,7 +112,11 @@ const SETUP_HELP: &str = "phpxe-desktop setup [--system]           Install this 
 phpxe-desktop setup --uninstall [--system]
 phpxe-desktop update [--version v0.1.0] [--force]
                                          Download the newest release (checksum checked) and
-                                         replace the installed command";
+                                         replace the installed command
+phpxe-desktop update --version v0.1.0 --keep
+                                         Keep that version beside the installed one, for apps
+                                         that need it (~/.local/share/phpxe-desktop/versions)
+phpxe-desktop update --forget 0.1.0      Remove a kept version";
 
 pub fn setup(args: &[&str]) -> Result<()> {
     if args.iter().any(|a| matches!(*a, "--help" | "-h" | "help")) {
@@ -205,18 +209,36 @@ pub fn update(args: &[&str]) -> Result<()> {
     }
     let mut tag: Option<String> = None;
     let mut force = false;
+    let mut keep = false;
     let mut i = 0;
     while i < args.len() {
         match args[i] {
             "--force" => force = true,
+            "--keep" => keep = true,
+            "--forget" => {
+                let v = args.get(i + 1).context("--forget needs a version, e.g. 0.4.9")?.trim_start_matches('v');
+                if !crate::version::valid(&format!("={v}")) {
+                    bail!("\"{v}\" isn't a version");
+                }
+                let dir = crate::requires::versions_dir().join(v);
+                if !dir.join(NAME).is_file() {
+                    bail!("{NAME} {v} isn't kept here");
+                }
+                fs::remove_dir_all(&dir)?;
+                println!("Removed the kept {NAME} {v}.");
+                return Ok(());
+            }
             "--version" => {
                 let v = args.get(i + 1).context("--version needs a value, e.g. v0.1.0")?;
                 tag = Some(if v.starts_with('v') { v.to_string() } else { format!("v{v}") });
                 i += 1;
             }
-            other => bail!("{NAME} update [--version v0.1.0] [--force] (not \"{other}\")"),
+            other => bail!("{NAME} update [--version v0.1.0] [--force] [--keep] (not \"{other}\")"),
         }
         i += 1;
+    }
+    if keep && tag.is_none() {
+        bail!("--keep needs --version: which version to keep");
     }
     let exe = std::env::current_exe().context("can't find this program")?;
     let system = same_file(&exe, &bin_dir(true)?.join(NAME));
@@ -236,6 +258,18 @@ pub fn update(args: &[&str]) -> Result<()> {
     let new = String::from_utf8_lossy(&out.stdout).trim().trim_start_matches(&format!("{NAME} ")).to_string();
     if !out.status.success() || new.is_empty() {
         bail!("the download doesn't run here");
+    }
+    if keep {
+        if !crate::version::valid(&format!("={new}")) {
+            bail!("the download says its version is \"{new}\"");
+        }
+        let dir = crate::requires::versions_dir().join(&new);
+        fs::create_dir_all(&dir)?;
+        let part = dir.join(format!(".{NAME}.part"));
+        fs::copy(&file, &part)?;
+        fs::rename(&part, dir.join(NAME))?;
+        println!("Kept {NAME} {new}: {}", dir.join(NAME).display());
+        return Ok(());
     }
     let current = env!("CARGO_PKG_VERSION");
     if new == current && !force {
