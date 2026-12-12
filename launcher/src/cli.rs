@@ -822,6 +822,11 @@ fn info(args: &[&str]) -> Result<()> {
         "settings": crate::settings::json(&crate::settings::path())?,
         "runtimes": { "configFiles": runtime::config_paths(), "system": system, "stored": stored, "store": package::store() },
         "apps": apps_json(),
+        "commands": {
+            "shared": crate::requires::command_version(),
+            "store": crate::requires::versions_dir(),
+            "stored": crate::requires::stored().into_iter().map(|(v, p)| serde_json::json!({ "version": v, "file": p })).collect::<Vec<_>>(),
+        },
     });
     println!("{}", serde_json::to_string_pretty(&out)?);
     Ok(())

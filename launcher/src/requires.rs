@@ -38,8 +38,15 @@ pub fn check_all(requires: &std::collections::BTreeMap<String, String>, command:
     requires
         .iter()
         .map(|(name, range)| {
-            let have = if name == COMMAND { command.get_or_insert_with(command_version).clone() } else { crate::install::installed_id(name).map(|i| i.version) };
-            let ok = have.as_deref().is_some_and(|v| crate::version::satisfies(v, range));
+            let mut have = if name == COMMAND { command.get_or_insert_with(command_version).clone() } else { crate::install::installed_id(name).map(|i| i.version) };
+            let mut ok = have.as_deref().is_some_and(|v| crate::version::satisfies(v, range));
+            // A stored side copy of the command meets it too (the app is pointed at it when it starts).
+            if !ok && name == COMMAND {
+                if let Some((v, _)) = stored_for(range) {
+                    have = Some(v);
+                    ok = true;
+                }
+            }
             Need { name: name.clone(), range: range.clone(), have, ok }
         })
         .collect()
@@ -51,4 +58,40 @@ pub fn command_version() -> Option<String> {
     let out = Command::new(exe).arg("--version").stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
     let text = String::from_utf8_lossy(&out.stdout);
     text.split_whitespace().nth(1).map(str::to_string)
+}
+
+/// Where versions of the command are kept side by side, for apps that need another one than the shared command:
+/// `<data>/phpxe-desktop/versions/<version>/phpxe-desktop` (xe-market puts them there, checked like the command).
+pub fn versions_dir() -> std::path::PathBuf {
+    dirs::data_dir().unwrap_or_else(|| std::path::PathBuf::from("/tmp")).join("phpxe-desktop/versions")
+}
+
+/// The stored versions of the command, newest first.
+pub fn stored() -> Vec<(String, std::path::PathBuf)> {
+    let mut out: Vec<(String, std::path::PathBuf)> = std::fs::read_dir(versions_dir())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let v = e.file_name().to_string_lossy().to_string();
+            let exe = e.path().join(COMMAND);
+            (crate::version::valid(&format!("={v}")) && exe.is_file()).then_some((v, exe))
+        })
+        .collect();
+    out.sort_by(|a, b| crate::version::compare(&b.0, &a.0));
+    out
+}
+
+/// The newest stored version that fits `range`.
+pub fn stored_for(range: &str) -> Option<(String, std::path::PathBuf)> {
+    stored().into_iter().find(|(v, _)| crate::version::satisfies(v, range))
+}
+
+/// The command an app needing `range` should use: None = the shared one (it fits, or nothing stored does), else a
+/// stored copy's path. Its folder goes first on the app's PATH, so the app finds it like the shared one.
+pub fn command_for(range: &str) -> Option<std::path::PathBuf> {
+    if command_version().is_some_and(|v| crate::version::satisfies(&v, range)) {
+        return None;
+    }
+    stored_for(range).map(|(_, p)| p)
 }

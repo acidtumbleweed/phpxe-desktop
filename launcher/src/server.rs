@@ -182,6 +182,16 @@ pub fn environment(m: &Manifest, places: &Places, token: &str, opts: &Options) -
     let mounts: serde_json::Map<String, serde_json::Value> =
         m.mounts.iter().map(|(k, v)| (k.clone(), serde_json::Value::String(places.expand(v)))).collect();
     env.push(("PHPXE_MOUNTS".into(), serde_json::Value::Object(mounts).to_string()));
+    // An app that needs another version of the command than the shared one runs with a stored copy first on its PATH.
+    if let Some(range) = m.requires.get(crate::requires::COMMAND) {
+        if let Some(exe) = crate::requires::command_for(range) {
+            let dir = exe.parent().map(|d| d.to_path_buf()).unwrap_or_default();
+            let path = std::env::var_os("PATH").unwrap_or_default();
+            let joined = std::env::join_paths(std::iter::once(dir).chain(std::env::split_paths(&path))).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+            env.push(("PATH".into(), joined));
+            env.push(("PHPXE_DESKTOP_COMMAND".into(), exe.to_string_lossy().into()));
+        }
+    }
     for (k, v) in &m.env {
         env.push((k.clone(), places.expand(v)));
     }
