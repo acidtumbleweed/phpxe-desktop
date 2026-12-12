@@ -47,7 +47,7 @@ webview: WebKitGTK 4.1 on Linux) + PHP's built-in server + a PHP library (php/sr
   (`shell.open` is http(s)/mailto for them); keep that line.
 - **Opening at a page**: `--phpxe-page=/path` / `--page=` (`launch::page_option`, `app_page` = a path of the app
   only): the first start's `start`; a second start's `app.activate` → `App::go_to` (main window `load_url`, then
-  `show`). `Server::first_url` keeps a `#fragment` after the token. **App windows stay on the app** (load-changed in `App::open`, `stays_in_app`): a navigation off the app (link, script) is stopped and opened in the browser; a redirect off it is only stopped; browser windows are exempt. e2e: tests/e2e/page (also an open redirect).
+  `show`). `Server::first_url` keeps a `#fragment` after the token. **Every app window loads through the token** (`App::open` → `first_url` for app paths: a desktop window opened at login, before any main window, has no cookie yet). **App windows stay on the app** (load-changed in `App::open`, `stays_in_app`): a navigation off the app (link, script) is stopped and opened in the browser; a redirect off it is only stopped; browser windows are exempt. e2e: tests/e2e/page (also an open redirect).
 - **The tool installs itself** (`setup.rs`): `setup` copies the running file to ~/.local/bin (or /usr/local/bin,
   `--system`) by temp name + rename, `update` = `download()` (public URL, then `gh`: the repo is private) + `verify()`
   (.sha256) + the same install; no command from a file that isn't the installed one = `offer()` (tty prompt, else an rfd
@@ -87,8 +87,9 @@ webview: WebKitGTK 4.1 on Linux) + PHP's built-in server + a PHP library (php/sr
   apps also take the bare ones). build.mode `script` = assets/script.php (its own unpack, version ranges and console
   install, kept in step with payload.rs, version.rs and install.rs) + a stored zip + the trailer.
 - **Background apps** (manifest `background`, `localApi`): `tray.rs` = our own StatusNotifierItem + com.canonical.dbusmenu
-  over gio (no tray crate: tray-icon/ksni added 1.3 MB); shown only while org.kde.StatusNotifierWatcher exists
-  (re-registers when it appears), `PHPXE_NO_TRAY` off. D-Bus replies are tuples: build them with
+  over gio (no tray crate: tray-icon/ksni added 1.3 MB); made even before org.kde.StatusNotifierWatcher exists
+  (at login the panel often starts after the apps; it registers whenever one appears, `Tray::shown()` = one has it now,
+  `App::has_tray()`); started at login with no panel yet = no window for `TRAY_WAIT` (env PHPXE_TRAY_WAIT), then minimised, `PHPXE_NO_TRAY` off. D-Bus replies are tuples: build them with
   `Variant::tuple_from_iter` (a Rust tuple holding a Variant serialises as `(v)`). `Manifest::keeps_running()`; app.rs
   hides instead of exiting / minimises without a tray. `autostart.rs` = XDG autostart (`--phpxe-background`, off =
   `Hidden=true`, only removed with its marker). Local API: `server.rs` advert (0600, temp + rename, pid-checked removal)

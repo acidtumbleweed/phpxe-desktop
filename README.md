@@ -370,7 +370,9 @@ An app that has to keep running (a local server other apps use, a sync, a watche
   the AppIndicator extension show. Where nothing shows tray icons, the window opens as usual and closing it minimises
   it instead (`keepRunning`), so the app still keeps running. `PHPXE_NO_TRAY=1` turns the tray off.
 - **Autostart**: installing writes `~/.config/autostart/<id>.desktop`, which starts the app at login with
-  `--background` (no window where there's a tray, else a minimised one). Uninstalling removes it. The person's choice
+  `--background` (no window where there's a tray, else a minimised one). The panel often starts after the apps at login:
+  the icon appears whenever it does, and the app waits up to 30 seconds for it before opening its window minimised.
+  Windows the app opens by itself at start (desktop widgets) work before any main window has opened. Uninstalling removes it. The person's choice
   wins: `phpxe.app.autostart(false)` / `Desktop::Autostart(false)` keeps the file with `Hidden=true`, and a later install
   leaves it alone.
 - `phpxe.tray.set({tooltip, attention})` / `Desktop::SetTray($tooltip, $attention)` changes the icon's tooltip and

@@ -36,6 +36,10 @@ wait_for 10 test -f "$work/host.json" && ok "the tray host got the icon" || no "
 php -r '$h = json_decode(file_get_contents($argv[1]), true); exit($h["menu"] === ["Open phpxe-desktop e2e background", "-", "Quit phpxe-desktop e2e background"] && $h["pixmaps"][0] == [64, 64, 16384] && $h["id"] === "dev.phpxe.e2e-bg" ? 0 : 1);' "$work/host.json" \
     && ok "tray: menu, icon, id" || { no "tray contents"; cat "$work/host.json"; echo; }
 [ "$(api /api/state | field windows)" = "[]" ] && ok "started in the background: no window" || no "a window opened: $(api /api/state)"
+api /api/widget >/dev/null
+wait_for 10 sh -c "curl -s -H 'X-Phpxe-Secret: $(php -r 'echo json_decode(file_get_contents($argv[1]), true)["secret"];' "$advert")' $(php -r 'echo json_decode(file_get_contents($argv[1]), true)["url"];' "$advert")/api/state | grep -q '\"widgetServed\":true'" \
+    && ok "a desktop window opened at login (no other window yet) reaches the app" || no "the desktop window got no page: $(api /api/state)"
+api /api/close >/dev/null
 [ "$(api /api/state | field tray)" = "true" ] && ok "app.info: tray" || no "app.info tray"
 [ "$(api /api/state | field secretSeen)" = "false" ] && ok "the secret never reaches PHP" || no "the secret reached PHP"
 url=$(php -r 'echo json_decode(file_get_contents($argv[1]), true)["url"];' "$advert")
@@ -69,7 +73,23 @@ wait_for 10 sh -c "! kill -0 $pid 2>/dev/null" && ok "tray Quit: it ends" || no 
 wait_for 5 sh -c "! test -f '$advert'" && ok "the advert is gone" || no "the advert stayed"
 kill $host 2>/dev/null; wait $host 2>/dev/null
 
+echo "-- the tray comes up after the app (at login)"
+rm -f "$work/host.json"
+"$app" --background &
+pid=$!
+wait_for 15 test -f "$advert" || no "no advert"
+sleep 2
+"$here/tray-host.py" "$work" &
+host=$!
+wait_for 10 test -f "$work/host.json" && ok "a late tray still gets the icon" || no "a late tray: no icon"
+[ "$(api /api/state | field windows)" = "[]" ] && ok "a late tray: no window opened" || no "a late tray: $(api /api/state)"
+touch "$work/click-quit"
+wait_for 10 sh -c "! kill -0 $pid 2>/dev/null" || { no "still running after Quit"; kill $pid; }
+wait_for 5 sh -c "! test -f '$advert'"
+kill $host 2>/dev/null; wait $host 2>/dev/null
+
 echo "-- without a tray"
+export PHPXE_TRAY_WAIT=2
 "$app" --background &
 pid=$!
 wait_for 15 test -f "$advert" || no "no advert"

@@ -141,6 +141,7 @@ pub fn run(config: Config) -> ! {
     let first = app.server.first_url(&config.start);
     let mut started = false;
     let mut last_check = Instant::now();
+    let mut tray_wait: Option<Instant> = None;
     event_loop.run(move |event, target, flow| {
         *flow = ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(500));
         match event {
@@ -153,8 +154,12 @@ pub fn run(config: Config) -> ! {
                 if let Some(path) = app.m.background.on_start.clone() {
                     start_hook(app.server.port, app.server.token.clone(), path);
                 }
-                // Started at login: wait in the tray; without one, the window opens minimised.
+                // Started at login: wait in the tray. The panel may come up after the app, so it gets `TRAY_WAIT`; with
+                // no tray by then (or no tray at all), the window opens minimised.
                 let hidden = background && app.tray.is_some();
+                if hidden && !app.has_tray() {
+                    tray_wait = Some(Instant::now() + tray_wait_for());
+                }
                 if !hidden {
                     match app.open(target, &first, Some("main".into()), &json!({})) {
                         Ok(_) if background => {
@@ -171,7 +176,7 @@ pub fn run(config: Config) -> ! {
                 }
             }
             Event::WindowEvent { window_id, event: WindowEvent::CloseRequested, .. } => {
-                if app.m.keeps_running() && app.windows.len() == 1 && app.tray.is_none() {
+                if app.m.keeps_running() && app.windows.len() == 1 && !app.has_tray() {
                     // Nowhere to come back from: it stays on, minimised.
                     if let Some(w) = app.windows.get(&window_id) {
                         w.window.set_minimized(true);
@@ -199,8 +204,20 @@ pub fn run(config: Config) -> ! {
                 fatal(&app.m.name, &format!("The app stopped working.\n\n{why}"));
                 app.windows.clear();
             }
+            if let Some(until) = tray_wait {
+                if app.has_tray() || !app.windows.is_empty() {
+                    tray_wait = None;
+                } else if Instant::now() > until {
+                    tray_wait = None;
+                    if app.open(target, &first, Some("main".into()), &json!({})).is_ok() {
+                        if let Ok(w) = app.target(&json!({}), None) {
+                            w.window.set_minimized(true);
+                        }
+                    }
+                }
+            }
         }
-        if started && app.windows.is_empty() && !(app.m.keeps_running() && app.tray.is_some()) {
+        if started && app.windows.is_empty() && tray_wait.is_none() && !(app.m.keeps_running() && app.has_tray()) {
             *flow = ControlFlow::Exit;
         }
         if let ControlFlow::Exit = *flow {
@@ -326,6 +343,11 @@ impl App {
     }
 
     /// Brings the app forward: its main window (or any), else a new main window on the start page.
+    /// A tray icon a panel shows right now (not just one waiting for a panel).
+    fn has_tray(&self) -> bool {
+        self.tray.as_ref().is_some_and(|t| t.shown())
+    }
+
     fn show(&mut self, target: &EventLoopWindowTarget<UserEvent>) -> Result<()> {
         let id = self.windows.iter().find(|(_, w)| w.label == "main").or_else(|| self.windows.iter().find(|(_, w)| !w.desktop && !w.browser)).map(|(id, _)| *id);
         if let Some(w) = id.and_then(|id| self.windows.get_mut(&id)) {
@@ -365,10 +387,12 @@ impl App {
 
     /// Opens a window on `url` (a path of the app, or a full address of it). Returns its label.
     fn open(&mut self, target: &EventLoopWindowTarget<UserEvent>, url: &str, label: Option<String>, opts: &Value) -> Result<String> {
-        let url = if url.starts_with('/') {
-            format!("{}{}", self.origin, url)
-        } else if same_origin(url, &self.origin) {
-            url.to_string()
+        // An app page always loads through the run's token: the cookie it sets may not be there yet (an app started at
+        // login opens a desktop window before any main window ever loaded), and the router answers nothing without it.
+        let url = if url.starts_with('/') || same_origin(url, &self.origin) {
+            let path = url.strip_prefix(self.origin.as_str()).unwrap_or(url);
+            let path = if path.is_empty() || !path.starts_with('/') { format!("/{path}") } else { path.to_string() };
+            if path.contains("__phpxe=") { format!("{}{}", self.origin, path) } else { self.server.first_url(&path) }
         } else if browser_url(url) && opts.get("browser").and_then(Value::as_bool).unwrap_or(false) {
             // A browser window: another site (a web project's own server, say), shown as it is. No bridge reaches it
             // (bridge.js only runs on the app's own origin) and it has no key, so it can't call the app.
@@ -534,8 +558,8 @@ impl App {
                 "id": self.m.id, "name": self.m.name, "version": self.m.version, "dev": self.dev,
                 "data": self.places.data, "cache": self.places.cache, "app": self.places.app,
                 "home": self.places.home, "downloads": self.places.downloads, "origin": self.origin,
-                "launcher": env!("CARGO_PKG_VERSION"), "tray": self.tray.is_some(),
-                "keepsRunning": self.m.keeps_running() && self.tray.is_some(),
+                "launcher": env!("CARGO_PKG_VERSION"), "tray": self.has_tray(),
+                "keepsRunning": self.m.keeps_running() && self.has_tray(),
                 "autostart": crate::autostart::enabled(&self.m),
                 "installed": crate::install::installed(&self.m).is_some(),
             }),
@@ -982,6 +1006,13 @@ fn allow_third_party_cookies(webview: &WebView) {
 
 /// A window whose page hasn't committed by then (a slow first answer, an error) is shown all the same.
 const SHOW_ANYWAY: Duration = Duration::from_secs(3);
+/// How long an app started at login waits for the panel's tray before showing its window (minimised) instead.
+const TRAY_WAIT: Duration = Duration::from_secs(30);
+
+/// `TRAY_WAIT`, or PHPXE_TRAY_WAIT seconds (tests).
+fn tray_wait_for() -> Duration {
+    std::env::var("PHPXE_TRAY_WAIT").ok().and_then(|s| s.parse().ok()).map(Duration::from_secs).unwrap_or(TRAY_WAIT)
+}
 
 /// Keeps a window below or above the others. Asked for while the window is being shown, the layer can reach the
 /// window manager before it manages the window and be lost (openbox): it's asked again once it has had time to.

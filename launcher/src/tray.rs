@@ -69,6 +69,7 @@ pub struct Tray {
     registrations: Vec<gio::RegistrationId>,
     owner: Option<gio::OwnerId>,
     watcher: Option<gio::WatcherId>,
+    shown: Rc<std::cell::Cell<bool>>,
 }
 
 fn has_owner(bus: &gio::DBusConnection, name: &str) -> bool {
@@ -95,9 +96,9 @@ impl Tray {
             return None;
         }
         let conn = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE).ok()?;
-        if !has_owner(&conn, WATCHER) {
-            return None;
-        }
+        // No tray host yet is fine: at login the panel often starts after the apps. The icon registers whenever one
+        // appears (and again if it restarts); `shown()` says whether one has it now.
+        let shown = Rc::new(std::cell::Cell::new(has_owner(&conn, WATCHER)));
         let pixmaps = icon.map(|(rgba, w, h)| [64u32, 32, 22].iter().map(|&s| argb(rgba, *w, *h, s)).collect()).unwrap_or_default();
         let state = Rc::new(RefCell::new(State {
             id: id.to_string(),
@@ -192,14 +193,23 @@ impl Tray {
         let name = format!("org.kde.StatusNotifierItem-{}-1", std::process::id());
         let owner = gio::bus_own_name_on_connection(&conn, &name, gio::BusNameOwnerFlags::NONE, |_, _| {}, |_, _| {});
         let reg = name.clone();
+        let (on, off) = (shown.clone(), shown.clone());
         let watcher = gio::bus_watch_name_on_connection(
             &conn,
             WATCHER,
             gio::BusNameWatcherFlags::NONE,
-            move |c, _, _| register(&c, &reg),
-            |_, _| {},
+            move |c, _, _| {
+                on.set(true);
+                register(&c, &reg)
+            },
+            move |_, _| off.set(false),
         );
-        Some(Tray { conn, state, registrations, owner: Some(owner), watcher: Some(watcher) })
+        Some(Tray { conn, state, registrations, owner: Some(owner), watcher: Some(watcher), shown })
+    }
+
+    /// Whether a tray host (the panel) is there to show the icon right now.
+    pub fn shown(&self) -> bool {
+        self.shown.get()
     }
 
     pub fn set_tooltip(&self, text: &str) {
