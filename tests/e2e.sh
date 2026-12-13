@@ -44,10 +44,13 @@ timeout 40 xvfb-run -a -s "-screen 0 1024x768x24" dbus-launch --exit-with-sessio
     sleep 2
     "$1" --phpxe-page="/#/after"
     for _ in $(seq 50); do grep -q "#/after" "$2" 2>/dev/null && break; sleep 0.2; done
+    "$1" --phpxe-page="/forget"
+    for _ in $(seq 50); do grep -q "^/?back" "$2" 2>/dev/null && break; sleep 0.2; done
     kill $app $away' _ "$work/e2e-page" "$pages" "$work" >"$work/page.log" 2>&1 || true
 if [ "$(head -1 "$pages" 2>/dev/null)" = "/#/watch/5" ]; then echo "ok   the first start opens the page"; else echo "FAIL the first start's page: $(head -1 "$pages" 2>/dev/null)"; fail=1; fi
 if grep -qx "/#/watch/7" "$pages" 2>/dev/null; then echo "ok   a second start sends the running window there"; else echo "FAIL a second start's page"; cat "$pages" 2>/dev/null; fail=1; fi
 
+if grep -qx "/?back=\?" "$pages" 2>/dev/null; then echo "ok   a window that lost its token cookie comes back through the token"; else echo "FAIL a window without its cookie"; cat "$pages" 2>/dev/null; fail=1; fi
 if grep -qx "/#/after" "$pages" 2>/dev/null && ! grep -q "away shown" "$pages"; then echo "ok   a redirect off the app is never shown, the window stays on the app"; else echo "FAIL a redirect off the app"; cat "$pages" 2>/dev/null; fail=1; fi
 
 echo "== install"

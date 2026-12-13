@@ -519,6 +519,9 @@ impl App {
                 let _ = p.send_event(UserEvent::Ready { window: id });
             });
         }
+        if !browser {
+            rejoin_on_lost_token(&webview, self.server.first_url("/"), self.origin.clone());
+        }
         if cfg.third_party_cookies {
             allow_third_party_cookies(&webview);
         }
@@ -1032,6 +1035,45 @@ fn keep_layer(window: &Window, layer: &str) {
     };
     again();
     gtk::glib::timeout_add_local_once(Duration::from_millis(400), again);
+}
+
+/// A window that asks its app without the token cookie (a reload or a restarted page process before the cookie was
+/// kept, as on a slow first start after boot) gets the router's 403, marked `X-Phpxe-Token: missing`. The window
+/// then loads the same address again through the token, at most once every few seconds (never a loop).
+fn rejoin_on_lost_token(webview: &WebView, first_root: String, origin: String) {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    use webkit2gtk::{PolicyDecisionExt, PolicyDecisionType, ResponsePolicyDecision, ResponsePolicyDecisionExt, URIResponseExt, WebViewExt};
+    use wry::WebViewExtUnix;
+    use gtk::glib::prelude::Cast;
+    // first_root = "<origin>/?__phpxe=<token>": the token part is what's added to any path.
+    let token = first_root.split("__phpxe=").nth(1).unwrap_or("").to_string();
+    let last: Rc<Cell<Option<Instant>>> = Rc::new(Cell::new(None));
+    webview.webview().connect_decide_policy(move |v, decision, kind| {
+        if kind != PolicyDecisionType::Response {
+            return false;
+        }
+        let Some(d) = decision.downcast_ref::<ResponsePolicyDecision>() else { return false };
+        let Some(r) = d.response() else { return false };
+        let missing = r.http_headers().and_then(|h| h.one("X-Phpxe-Token")).map(|v| v == "missing").unwrap_or(false);
+        let uri = r.uri().map(|u| u.to_string()).unwrap_or_default();
+        // Only the window's own page (a frame's 403 isn't the window's address).
+        let own = v.uri().map(|u| u.to_string()) == Some(uri.clone());
+        if !missing || !own || r.status_code() != 403 || !uri.starts_with(&origin) || uri.contains("__phpxe=") || token.is_empty() {
+            return false;
+        }
+        if last.get().is_some_and(|t| t.elapsed() < Duration::from_secs(5)) {
+            return false;
+        }
+        last.set(Some(Instant::now()));
+        let path = &uri[origin.len()..];
+        let (path, fragment) = path.split_once('#').map_or((path, String::new()), |(p, f)| (p, format!("#{f}")));
+        let path = if path.is_empty() { "/" } else { path };
+        let sep = if path.contains('?') { '&' } else { '?' };
+        d.ignore();
+        v.load_uri(&format!("{origin}{path}{sep}__phpxe={token}{fragment}"));
+        true
+    });
 }
 
 /// A page whose process hangs (a media decoder that locked up, a script that never returns) or crashes would leave a

@@ -69,6 +69,8 @@ if (!hash_equals($token, (string)($_COOKIE['phpxe_token'] ?? '')))
     }
     http_response_code(403);
     header('Content-Type: text/plain');
+    // The app's window sees this and comes back through its token (a reload after the cookie was lost).
+    header('X-Phpxe-Token: missing');
     echo "This address only answers its app's own windows.\n";
     return true;
 }
