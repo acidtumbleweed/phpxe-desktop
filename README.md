@@ -167,7 +167,7 @@ An app is a folder with a `phpxe-desktop.json`:
 | `build.protect` | How the code is carried: `none` (default), `strip` or `pack`. See [Protecting the code](#protecting-the-code). |
 | `build.exclude` | Left out of the package, gitignore-style: `tests/` is a folder anywhere, `*.md` a name anywhere, `docs/*.pdf` or `storage/**` a path from the root. `.git/`, `dist/`, `node_modules/` are always left out. |
 | `dev.watch`, `dev.run`, `dev.ignore` | For `run`: what to watch (default: everything except `vendor/`, `build/`, `storage/` and the like), commands to run on a change, and what not to watch. |
-| `install.*` | `prompt` (offer to install on the first run), `command` (the name in `~/.local/bin`), `categories`, `mimeTypes` (types it opens), `types` (its own types), `openUrl` (where a file it's asked to open goes: `{path}` is the file, URL-encoded), `afterInstall` and `beforeUninstall` (PHP scripts in the app, run with its environment and `PHPXE_HOOK`). |
+| `install.*` | `prompt` (offer to install on the first run), `command` (the name in `~/.local/bin`), `categories`, `mimeTypes` (types it opens), `types` (its own types), `openUrl` (where a file it's asked to open goes: `{path}` is the file, URL-encoded; a running app shows it in its window, more than one at once in new ones), `afterInstall` and `beforeUninstall` (PHP scripts in the app, run with its environment and `PHPXE_HOOK`). |
 
 ## Building
 

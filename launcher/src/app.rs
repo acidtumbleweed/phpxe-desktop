@@ -600,9 +600,15 @@ impl App {
                     opened = true;
                 }
                 if let Some(pattern) = self.m.install.open_url.clone().filter(|_| !opened) {
+                    // The first goes to the app's window (shown and focused), so opening one thing after another
+                    // doesn't pile up windows; more than one at once opens the rest beside it.
                     for f in files.iter().filter(|f| !f.starts_with('-')) {
                         let url = open_url(&pattern, f);
-                        self.open(target, &url, None, &json!({}))?;
+                        if opened {
+                            self.open(target, &url, None, &json!({}))?;
+                        } else {
+                            self.go_to(target, &url)?;
+                        }
                         opened = true;
                     }
                 }
