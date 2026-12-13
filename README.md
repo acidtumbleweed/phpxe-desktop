@@ -67,7 +67,8 @@ dist/notes  =  [ phpxe-desktop launcher ][ zip: app/ + runtime/ (PHP) ][ length 
 - The **launcher** (Rust, about 3 MB) is the same program as the `phpxe-desktop` tool. With an app appended it *is*
   that app.
 - On start it unpacks the zip once into `~/.cache/<id>/versions/<hash>/` (a new version gets a new folder; old ones go
-  when nothing uses them), starts **PHP's built-in server** on `127.0.0.1`, and opens a **native window with the OS
+  when nothing uses them). A bundled PHP is unpacked apart, once for every app built with the same one, into
+  `~/.cache/phpxe-desktop/runtimes/<id>/`: ten apps on the same PHP keep one ~80 MB copy, not ten. It starts **PHP's built-in server** on `127.0.0.1`, and opens a **native window with the OS
   webview** (WebKitGTK on Linux; WebView2 and WKWebView later) on the app's start page.
 - Only the app's own windows get answers. The first page carries a token for this run, which becomes a cookie, and
   every other request without it gets a 403. The Host header must be the address itself.

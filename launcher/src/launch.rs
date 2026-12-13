@@ -120,8 +120,10 @@ pub fn unpack(p: &Payload) -> Result<(Manifest, PathBuf)> {
 
 /// The PHP for an unpacked app: its own when it carries one, else this computer's.
 pub fn php_for(m: &Manifest, version_dir: &Path) -> Result<Php> {
-    let rt = version_dir.join("runtime");
-    if rt.is_dir() { runtime::bundled(&rt) } else { runtime::system_for(&m.php) }
+    match payload::runtime_of(version_dir) {
+        Some(rt) => runtime::bundled(&rt),
+        None => runtime::system_for(&m.php),
+    }
 }
 
 const APP_HELP: &str = "Options:

@@ -3,7 +3,9 @@
 //!   [launcher][zip][zip length: u64 LE][sha256 of the zip: 32 bytes][b"PHPXEAP1"]
 //!
 //! On launch the zip is unpacked once into the cache, in a folder named after its hash, so a new version of the app
-//! gets a fresh folder and an unchanged one starts at once.
+//! gets a fresh folder and an unchanged one starts at once. A bundled PHP (`runtime/…`) is unpacked apart, into a
+//! folder every app shares (`<cache>/phpxe-desktop/runtimes/<id>/`, named after the runtime's files): apps built
+//! with the same PHP keep one copy of it instead of ~80 MB each. The version folder's `.runtime` names it.
 
 use anyhow::{Context, Result, bail};
 use sha2::{Digest, Sha256};
@@ -115,18 +117,67 @@ impl Seek for Slice {
     }
 }
 
-/// Unpacks the payload into `<root>/<hash>/` (once) and returns that folder. Older versions' folders are removed.
+const RUNTIME: &str = "runtime/";
+
+/// Where shared runtimes are unpacked: `<cache>/phpxe-desktop/runtimes`.
+pub fn runtimes_root() -> PathBuf {
+    dirs::cache_dir().unwrap_or_else(|| PathBuf::from("/tmp")).join("phpxe-desktop/runtimes")
+}
+
+/// The id of the runtime a zip carries (None without one): a hash of its files' names, sizes and CRCs, read from the
+/// zip's directory (nothing is decompressed), so the same PHP bundled into any app gets the same id.
+pub fn runtime_id<R: Read + Seek>(zip: &mut zip::ZipArchive<R>) -> Result<Option<String>> {
+    let mut names: Vec<String> = zip.file_names().filter_map(|n| n.ok()).filter(|n| n.starts_with(RUNTIME)).map(|n| n.into_owned()).collect();
+    if names.is_empty() {
+        return Ok(None);
+    }
+    names.sort();
+    let mut h = Sha256::new();
+    for n in &names {
+        let e = zip.by_name(n)?;
+        h.update(n.as_bytes());
+        h.update(e.size().to_le_bytes());
+        h.update(e.crc32().to_le_bytes());
+        h.update(e.unix_mode().unwrap_or(0).to_le_bytes());
+    }
+    Ok(Some(hex(&h.finalize())[..16].to_string()))
+}
+
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// Unpacks the payload into `<root>/<hash>/` (once) and returns that folder; its bundled PHP goes to the shared
+/// `runtimes` folder (once per runtime). Older versions' folders, and runtimes no version uses, are removed.
 pub fn unpack(p: &Payload, root: &Path) -> Result<PathBuf> {
+    unpack_with(p, root, &runtimes_root())
+}
+
+pub fn unpack_with(p: &Payload, root: &Path, runtimes: &Path) -> Result<PathBuf> {
     let short = &p.hash[..16];
     let target = root.join(short);
     if target.join(".complete").exists() {
+        // Its shared PHP gone (cleared by hand)? Unpack just that again.
+        let Ok(rid) = fs::read_to_string(target.join(".runtime")) else { return Ok(target) };
+        if runtimes.join(rid.trim()).join(".complete").exists() {
+            return Ok(target);
+        }
+        let mut zip = zip::ZipArchive::new(Slice::open(p)?).context("the app inside this file can't be read")?;
+        unpack_runtime(&mut zip, runtimes, rid.trim())?;
         return Ok(target);
     }
     fs::create_dir_all(root)?;
     let tmp = root.join(format!(".{short}.{}", std::process::id()));
     let _ = fs::remove_dir_all(&tmp);
     let mut zip = zip::ZipArchive::new(Slice::open(p)?).context("the app inside this file can't be read")?;
-    extract(&mut zip, &tmp)?;
+    let rid = runtime_id(&mut zip)?;
+    if let Some(rid) = &rid {
+        unpack_runtime(&mut zip, runtimes, rid)?;
+    }
+    extract_where(&mut zip, &tmp, |name| !name.starts_with(RUNTIME))?;
+    if let Some(rid) = &rid {
+        fs::write(tmp.join(".runtime"), rid)?;
+    }
     fs::write(tmp.join(".complete"), &p.hash)?;
     // Two starts at once both unpack: the first rename wins, and the other must never remove the folder the first is
     // already running from. Only a half-made folder (no .complete: an unpack that died) is cleared first.
@@ -151,14 +202,90 @@ pub fn unpack(p: &Payload, root: &Path) -> Result<PathBuf> {
             }
         }
     }
+    if rid.is_some() || runtimes.exists() {
+        sweep_runtimes(runtimes, root.parent().and_then(Path::parent));
+    }
     Ok(target)
 }
 
-/// Unpacks every entry by its clean relative path (no "..", no absolute paths), keeping executable bits.
-pub fn extract<R: Read + Seek>(zip: &mut zip::ZipArchive<R>, to: &Path) -> Result<()> {
+/// The shared runtime a version folder runs with (None: it carries none, or it's an older folder with its own).
+pub fn runtime_of(version_dir: &Path) -> Option<PathBuf> {
+    let own = version_dir.join("runtime");
+    if own.is_dir() {
+        return Some(own);
+    }
+    let id = fs::read_to_string(version_dir.join(".runtime")).ok()?;
+    let id = id.trim();
+    if id.len() != 16 || !id.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(runtimes_root().join(id))
+}
+
+/// Unpacks the zip's `runtime/…` into `<runtimes>/<id>/` once (same care as a version folder: a temporary folder,
+/// renamed into place; never remove a complete one, another app may be running from it).
+fn unpack_runtime<R: Read + Seek>(zip: &mut zip::ZipArchive<R>, runtimes: &Path, id: &str) -> Result<()> {
+    let target = runtimes.join(id);
+    if target.join(".complete").exists() {
+        return Ok(());
+    }
+    fs::create_dir_all(runtimes)?;
+    let tmp = runtimes.join(format!(".{id}.{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    let staged = tmp.join("x");
+    extract_where(zip, &staged, |name| name.starts_with(RUNTIME))?;
+    // The zip's entries are runtime/…: move that folder's contents up to the runtime folder itself.
+    fs::rename(staged.join("runtime"), tmp.join("r"))?;
+    let _ = fs::remove_dir_all(&staged);
+    let made = tmp.join("r");
+    fs::write(made.join(".complete"), id)?;
+    if target.join(".complete").exists() {
+        let _ = fs::remove_dir_all(&tmp);
+        return Ok(());
+    }
+    let _ = fs::remove_dir_all(&target);
+    let moved = fs::rename(&made, &target);
+    let _ = fs::remove_dir_all(&tmp);
+    if moved.is_err() && !target.join(".complete").exists() {
+        moved?;
+    }
+    Ok(())
+}
+
+/// Removes shared runtimes no app's version folder names any more (an uninstalled app, an app now built with
+/// another PHP). `cache` = the folder holding every app's `<id>/versions/`.
+fn sweep_runtimes(runtimes: &Path, cache: Option<&Path>) {
+    let Some(cache) = cache else { return };
+    let mut used = std::collections::HashSet::new();
+    if let Ok(apps) = fs::read_dir(cache) {
+        for app in apps.flatten() {
+            let Ok(versions) = fs::read_dir(app.path().join("versions")) else { continue };
+            for v in versions.flatten() {
+                if let Ok(id) = fs::read_to_string(v.path().join(".runtime")) {
+                    used.insert(id.trim().to_string());
+                }
+            }
+        }
+    }
+    let Ok(entries) = fs::read_dir(runtimes) else { return };
+    for e in entries.flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        // Only complete runtimes (a half-made one may be another start unpacking right now).
+        if !name.starts_with('.') && e.path().join(".complete").exists() && !used.contains(&name) {
+            let _ = fs::remove_dir_all(e.path());
+        }
+    }
+}
+
+/// Unpacks the entries whose names `keep` accepts, each by its clean relative path (no "..", no absolute paths),
+/// keeping executable bits.
+pub fn extract_where<R: Read + Seek>(zip: &mut zip::ZipArchive<R>, to: &Path, keep: impl Fn(&str) -> bool) -> Result<()> {
     fs::create_dir_all(to)?;
     for i in 0..zip.len() {
         let mut entry = zip.by_index(i)?;
+        if !keep(&entry.name()?) {
+            continue;
+        }
         let Some(rel) = entry.enclosed_name() else { bail!("the package holds an unsafe path: {}", entry.name().unwrap_or_default()) };
         let path = to.join(rel);
         if entry.is_dir() {
@@ -222,6 +349,59 @@ mod tests {
         let unpacked = unpack(&p, &dir.join("cache")).unwrap();
         assert_eq!(fs::read_to_string(unpacked.join("app/hello.txt")).unwrap(), "hi");
         assert_eq!(unpack(&p, &dir.join("cache")).unwrap(), unpacked, "once");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn app_zip(text: &str, php: &[u8]) -> Vec<u8> {
+        let mut buf = Cursor::new(Vec::new());
+        {
+            let mut z = zip::ZipWriter::new(&mut buf);
+            let opts = zip::write::SimpleFileOptions::default().unix_permissions(0o755);
+            z.start_file("app/hello.txt", opts).unwrap();
+            z.write_all(text.as_bytes()).unwrap();
+            z.start_file("runtime/bin/php", opts).unwrap();
+            z.write_all(php).unwrap();
+            z.finish().unwrap();
+        }
+        buf.into_inner()
+    }
+
+    #[test]
+    fn shared_runtime() {
+        let dir = std::env::temp_dir().join(format!("phpxe-runtime-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let cache = dir.join("cache");
+        let shared = cache.join("phpxe-desktop/runtimes");
+        let make = |name: &str, text: &str, php: &[u8]| {
+            write(&dir.join(name), b"#!l", &app_zip(text, php)).unwrap();
+            find(&dir.join(name)).unwrap().unwrap()
+        };
+        let a = make("a", "one", b"php8.3");
+        let b = make("b", "two", b"php8.3");
+        let va = unpack_with(&a, &cache.join("app.a/versions"), &shared).unwrap();
+        let vb = unpack_with(&b, &cache.join("app.b/versions"), &shared).unwrap();
+        assert!(!va.join("runtime").exists(), "the app's folder holds no PHP");
+        let ra = fs::read_to_string(va.join(".runtime")).unwrap();
+        assert_eq!(ra, fs::read_to_string(vb.join(".runtime")).unwrap(), "same PHP, same runtime");
+        assert_eq!(fs::read(shared.join(&ra).join("bin/php")).unwrap(), b"php8.3");
+        assert_eq!(fs::read_dir(&shared).unwrap().count(), 1, "one copy");
+        // App b moves to another PHP: both runtimes stay while a uses the first.
+        let b2 = make("b2", "two", b"php8.4");
+        let vb2 = unpack_with(&b2, &cache.join("app.b/versions"), &shared).unwrap();
+        let rb = fs::read_to_string(vb2.join(".runtime")).unwrap();
+        assert_ne!(rb, ra);
+        assert!(shared.join(&ra).exists() && shared.join(&rb).exists());
+        // App a goes away: its runtime goes on the next unpack.
+        fs::remove_dir_all(cache.join("app.a")).unwrap();
+        let _ = fs::remove_dir_all(&vb2);
+        unpack_with(&b2, &cache.join("app.b/versions"), &shared).unwrap();
+        assert!(!shared.join(&ra).exists(), "unused runtime removed");
+        assert!(shared.join(&rb).join(".complete").exists());
+        // Cleared by hand: the next start unpacks it again.
+        fs::remove_dir_all(shared.join(&rb)).unwrap();
+        unpack_with(&b2, &cache.join("app.b/versions"), &shared).unwrap();
+        assert_eq!(fs::read(shared.join(&rb).join("bin/php")).unwrap(), b"php8.4");
         fs::remove_dir_all(&dir).unwrap();
     }
 }

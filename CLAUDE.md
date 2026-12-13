@@ -10,7 +10,10 @@ webview: WebKitGTK 4.1 on Linux) + PHP's built-in server + a PHP library (php/sr
 - **Manifest** = `manifest.rs` (`phpxe-desktop.json`, serde camelCase, `deny_unknown_fields`): a new key = a field
   there + `check()` if it can be wrong + the README table (+ `examples/hello` if the template should show it).
   Placeholders in env/mounts/folders = `Places::expand` ({data} {cache} {app} {home} {downloads} {version} {hash}).
-- **Unpacking**: `~/.cache/<id>/versions/<hash16>/` once (`.complete`), `.running` pids keep a version folder from being
+- **Unpacking**: `~/.cache/<id>/versions/<hash16>/` once (`.complete`); a bundled `runtime/` goes to the shared
+  `~/.cache/phpxe-desktop/runtimes/<id16>/` (id = hash of its entries' names/sizes/CRCs, `payload::runtime_id`), named in the
+  version folder's `.runtime` (`runtime_of`; an older folder's own runtime/ still works), unpacked again if cleared, and
+  swept when no version folder names it (`sweep_runtimes`); `.running` pids keep a version folder from being
   removed by a newer one; two starts at once each unpack into a tmp folder and the loser keeps the winner's (never
   remove a complete folder in `unpack`: another copy may be running from it). Never write into it at run time: data = `{data}` (~/.local/share/<id>), cache = `{cache}`.
 - **PHP**: bundled = `runtime/` (`runtime::bundled`: `-n`, or `-c php.ini -d extension_dir=ext` + `PHP_INI_SCAN_DIR=`
