@@ -16,6 +16,8 @@ if (str_starts_with($path, '/api/'))
             Desktop::CloseWindow($label);
     if ($path === '/api/widget')
         Desktop::Call('window.open', ['url' => '/widget', 'label' => 'widget', 'desktop' => true]);
+    if ($path === '/api/keep-off')
+        Desktop::KeepRunning(false);
     if ($path === '/api/autostart-off')
         Desktop::Call('app.autostart', ['on' => false]);
     $info = Desktop::Call('app.info');

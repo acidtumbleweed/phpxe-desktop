@@ -76,6 +76,8 @@ struct Win {
 
 struct App {
     m: Manifest,
+    /// `app.keepRunning`: the app's own choice over its manifest's keepRunning.
+    keep_override: Option<bool>,
     places: Places,
     server: Server,
     dev: bool,
@@ -135,6 +137,7 @@ pub fn run(config: Config) -> ! {
         clipboard: None,
         notifications: std::collections::VecDeque::new(),
         tray: None,
+        keep_override: None,
     };
     let control = config.control;
     let background = config.background;
@@ -153,6 +156,14 @@ pub fn run(config: Config) -> ! {
                 // The app's start hook (background.onStart): what it shows by itself, window or not.
                 if let Some(path) = app.m.background.on_start.clone() {
                     start_hook(app.server.port, app.server.token.clone(), path);
+                }
+                // background.timer: the same GET every few minutes, for as long as the app runs.
+                if let Some(t) = app.m.background.timer.clone() {
+                    let (port, token) = (app.server.port, app.server.token.clone());
+                    std::thread::spawn(move || loop {
+                        std::thread::sleep(Duration::from_secs(u64::from(t.minutes) * 60));
+                        get_path(port, &token, &t.path);
+                    });
                 }
                 // Started at login: wait in the tray. The panel may come up after the app, so it gets `TRAY_WAIT`; with
                 // no tray by then (or no tray at all), the window opens minimised.
@@ -176,7 +187,7 @@ pub fn run(config: Config) -> ! {
                 }
             }
             Event::WindowEvent { window_id, event: WindowEvent::CloseRequested, .. } => {
-                if app.m.keeps_running() && app.windows.len() == 1 && !app.has_tray() {
+                if app.keeps_running() && app.windows.len() == 1 && !app.has_tray() {
                     // Nowhere to come back from: it stays on, minimised.
                     if let Some(w) = app.windows.get(&window_id) {
                         w.window.set_minimized(true);
@@ -217,7 +228,7 @@ pub fn run(config: Config) -> ! {
                 }
             }
         }
-        if started && app.windows.is_empty() && tray_wait.is_none() && !(app.m.keeps_running() && app.has_tray()) {
+        if started && app.windows.is_empty() && tray_wait.is_none() && !(app.keeps_running() && app.has_tray()) {
             *flow = ControlFlow::Exit;
         }
         if let ControlFlow::Exit = *flow {
@@ -237,17 +248,24 @@ pub fn run(config: Config) -> ! {
 fn start_hook(port: u16, token: String, path: String) {
     std::thread::spawn(move || {
         for _ in 0..50 {
-            if let Ok(mut c) = std::net::TcpStream::connect(("127.0.0.1", port)) {
-                let _ = c.set_read_timeout(Some(Duration::from_secs(60)));
-                let req = format!("GET {path} HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\nCookie: phpxe_token={token}\r\nConnection: close\r\n\r\n");
-                if c.write_all(req.as_bytes()).is_ok() {
-                    let _ = std::io::Read::read_to_end(&mut c, &mut Vec::new());
-                    return;
-                }
+            if get_path(port, &token, &path) {
+                return;
             }
             std::thread::sleep(Duration::from_millis(100));
         }
     });
+}
+
+/// One GET of the app's own path (start hook, timer); false = the server didn't answer.
+fn get_path(port: u16, token: &str, path: &str) -> bool {
+    let Ok(mut c) = std::net::TcpStream::connect(("127.0.0.1", port)) else { return false };
+    let _ = c.set_read_timeout(Some(Duration::from_secs(300)));
+    let req = format!("GET {path} HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\nCookie: phpxe_token={token}\r\nConnection: close\r\n\r\n");
+    if c.write_all(req.as_bytes()).is_err() {
+        return false;
+    }
+    let _ = std::io::Read::read_to_end(&mut c, &mut Vec::new());
+    true
 }
 
 fn fatal(title: &str, message: &str) {
@@ -342,12 +360,17 @@ impl App {
         }
     }
 
-    /// Brings the app forward: its main window (or any), else a new main window on the start page.
+    /// Stays on when its last window closes (the app's own choice, else its manifest's).
+    fn keeps_running(&self) -> bool {
+        self.keep_override.unwrap_or_else(|| self.m.keeps_running())
+    }
+
     /// A tray icon a panel shows right now (not just one waiting for a panel).
     fn has_tray(&self) -> bool {
         self.tray.as_ref().is_some_and(|t| t.shown())
     }
 
+    /// Brings the app forward: its main window (or any), else a new main window on the start page.
     fn show(&mut self, target: &EventLoopWindowTarget<UserEvent>) -> Result<()> {
         let id = self.windows.iter().find(|(_, w)| w.label == "main").or_else(|| self.windows.iter().find(|(_, w)| !w.desktop && !w.browser)).map(|(id, _)| *id);
         if let Some(w) = id.and_then(|id| self.windows.get_mut(&id)) {
@@ -562,11 +585,19 @@ impl App {
                 "data": self.places.data, "cache": self.places.cache, "app": self.places.app,
                 "home": self.places.home, "downloads": self.places.downloads, "origin": self.origin,
                 "launcher": env!("CARGO_PKG_VERSION"), "tray": self.has_tray(),
-                "keepsRunning": self.m.keeps_running() && self.has_tray(),
+                "keepsRunning": self.keeps_running() && self.has_tray(),
                 "autostart": crate::autostart::enabled(&self.m),
                 "installed": crate::install::installed(&self.m).is_some(),
             }),
             // Start at login: {on} switches it (needs the app installed); without, says whether it does.
+            // Keep running in the tray when the last window closes, as the app decides now (a setting of its own);
+            // null/absent = what its manifest says. Only where there's a tray.
+            "app.keepRunning" => {
+                if let Some(v) = args.get("on") {
+                    self.keep_override = v.as_bool();
+                }
+                json!(self.keeps_running() && self.m.background.tray)
+            }
             "app.autostart" => {
                 if let Some(on) = args.get("on").and_then(Value::as_bool) {
                     if self.dev {

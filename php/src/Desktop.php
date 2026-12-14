@@ -167,6 +167,15 @@ final class Desktop
         return (bool)self::Call('app.autostart', $on === null ? [] : ['on' => $on]);
     }
 
+    /**
+     * Keeps running in the tray when the last window closes? With $on, the app's own choice for this run (over its
+     * manifest's keepRunning; apps with `background.tray` only). Ask again at every start (background.onStart).
+     */
+    public static function KeepRunning(?bool $on = null): bool
+    {
+        return (bool)self::Call('app.keepRunning', $on === null ? [] : ['on' => $on]);
+    }
+
     /** The tray icon's tooltip and whether it asks for attention. */
     public static function SetTray(?string $tooltip = null, ?bool $attention = null): void
     {

@@ -31,6 +31,7 @@
     app: {
         info: () => call('app.info'), quit: () => call('app.quit'),
         autostart: (on) => call('app.autostart', on === undefined ? {} : { on: !!on }),
+        keepRunning: (on) => call('app.keepRunning', on === undefined ? {} : { on: on === null ? null : !!on }),
     },
     tray: { set: (opts) => call('tray.set', opts || {}) },
     window: {

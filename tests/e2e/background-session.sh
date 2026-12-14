@@ -68,8 +68,9 @@ kill -0 $pid 2>/dev/null && [ "$(api /api/state | field windows)" = "[]" ] && ok
 "$app" &
 wait_for 10 sh -c "curl -s -H 'X-Phpxe-Secret: $(php -r 'echo json_decode(file_get_contents($argv[1]), true)["secret"];' "$advert")' $url/api/state | grep -q '\"main\"'" \
     && ok "a second start shows the window" || no "a second start: $(api /api/state)"
-touch "$work/click-quit"
-wait_for 10 sh -c "! kill -0 $pid 2>/dev/null" && ok "tray Quit: it ends" || no "still running after Quit"
+[ "$(api /api/keep-off | field keepsRunning)" = "false" ] && ok "app.keepRunning(false): the app's own choice" || no "app.keepRunning off"
+api /api/close >/dev/null
+wait_for 10 sh -c "! kill -0 $pid 2>/dev/null" && ok "kept running off: closing the window ends it, tray or not" || { no "still running after keepRunning(false)"; kill $pid; }
 wait_for 5 sh -c "! test -f '$advert'" && ok "the advert is gone" || no "the advert stayed"
 kill $host 2>/dev/null; wait $host 2>/dev/null
 
@@ -84,7 +85,7 @@ host=$!
 wait_for 10 test -f "$work/host.json" && ok "a late tray still gets the icon" || no "a late tray: no icon"
 [ "$(api /api/state | field windows)" = "[]" ] && ok "a late tray: no window opened" || no "a late tray: $(api /api/state)"
 touch "$work/click-quit"
-wait_for 10 sh -c "! kill -0 $pid 2>/dev/null" || { no "still running after Quit"; kill $pid; }
+wait_for 10 sh -c "! kill -0 $pid 2>/dev/null" && ok "tray Quit: it ends" || { no "still running after Quit"; kill $pid; }
 wait_for 5 sh -c "! test -f '$advert'"
 kill $host 2>/dev/null; wait $host 2>/dev/null
 

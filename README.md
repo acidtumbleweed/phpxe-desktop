@@ -160,7 +160,7 @@ An app is a folder with a `phpxe-desktop.json`:
 | `mounts` | URL prefixes served from folders outside the app, such as `{"/uploads": "{data}/uploads"}`. Only files inside them are served; HTML/SVG/XML from them can't run scripts (sandboxed). |
 | `folders` | Folders to create before the app starts. |
 | `singleInstance` | A second start goes to the running app (default `true`). |
-| `background.*` | `tray` (an icon in the tray with Open and Quit; closing the last window leaves it running there), `keepRunning` (default: `tray`; without a tray, closing minimises instead), `autostart` (start at login without a window, from the install on; the person can switch it off), `onStart` (a path of the app, such as `/start`, that the launcher GETs once the server is up, with or without a window: for work that has to happen at every start, like opening desktop widgets). See [Background apps](#background-apps). |
+| `background.*` | `tray` (an icon in the tray with Open and Quit; closing the last window leaves it running there), `keepRunning` (default: `tray`; without a tray, closing minimises instead), `autostart` (start at login without a window, from the install on; the person can switch it off), `onStart` (a path of the app, such as `/start`, that the launcher GETs once the server is up, with or without a window: for work that has to happen at every start, like opening desktop widgets), `timer` (`{"path": "/tick", "minutes": 30}`: a path the launcher GETs every 1 to 1440 minutes for as long as the app runs, window or not: checking for updates, a sync). See [Background apps](#background-apps). |
 | `localApi` | URL prefixes other programs of the same OS user may call, such as `["/v1/"]`. See [A local API](#a-local-api). |
 | `offers` | What the app offers other apps, by their id: `{"com.acidtumbleweed.xewidget": {"widgets": [...]}}`. Copied as it is into installed.json when it's installed, so those apps can see it without starting this one (each reads its own entry; up to 64 KB). |
 | `cache` | What the app keeps in its cache folder (`{cache}`), so people can choose what to clear (`phpxe-desktop cache`, xe-control's Clean up): `[{"path": "thumbs", "label": "Thumbnails", "about": "Made again when you open a folder", "keep": false}]`. `path` is inside the cache folder (not `versions`, `run`, `logs` or `webview`: phpxe-desktop names those itself), `label` up to 60 characters, `about` up to 300, `keep: true` = better kept (clearing costs people something). Up to 20; copied into installed.json. An app with `cache` needs phpxe-desktop 0.5.23 or newer to install. |
@@ -419,6 +419,11 @@ An app that has to keep running (a local server other apps use, a sync, a watche
   leaves it alone.
 - `phpxe.tray.set({tooltip, attention})` / `Desktop::SetTray($tooltip, $attention)` changes the icon's tooltip and
   marks it as needing attention.
+- **Staying on is optional**: `"background": {"tray": true, "keepRunning": false}` shows the icon but ends with the last
+  window, and `phpxe.app.keepRunning(true)` / `Desktop::KeepRunning(true)` turns staying on for this run (the app's own
+  setting; ask from `onStart` at every start, with `Autostart()` for starting at login). `null` = the manifest's again.
+- **Timer**: `"timer": {"path": "/tick", "minutes": 30}` GETs that path every half hour while the app runs (the first
+  after 30 minutes: use `onStart` for one at start), with the run's token, window or not. What it answers is ignored.
 
 ## A local API
 
@@ -470,7 +475,7 @@ if (Desktop::IsDesktop()) {
 | `Emit($name, $data, $label)` | An event for the pages. |
 | `OpenFile`, `OpenFiles`, `OpenFolder`, `SaveFile`, `Message` | Dialogs (they wait for the answer). |
 | `Notify`, `GetClipboard`, `SetClipboard`, `OpenExternal` | Notifications, the clipboard, the browser or the file's own app. |
-| `Autostart($on)`, `SetTray($tooltip, $attention)` | Starting at login, the tray icon (see [Background apps](#background-apps)). |
+| `Autostart($on)`, `KeepRunning($on)`, `SetTray($tooltip, $attention)` | Starting at login, the tray icon (see [Background apps](#background-apps)). |
 | `Call($command, $args)`, `Quit()` | Any launcher command. |
 
 PHP is the app's way to the file system and the network, as on any server: `file_get_contents`, PDO, curl and so on
@@ -493,6 +498,7 @@ await phpxe.dialog.message('Delete it?', {buttons: 'yesno', kind: 'warning'});  
 await phpxe.notify('Done', 'Everything is saved.');
 await phpxe.clipboard.write('text'); await phpxe.clipboard.read();
 await phpxe.app.autostart(); await phpxe.app.autostart(false);  // starts at login? / switch it
+await phpxe.app.keepRunning(true);  // stay in the tray when the last window closes (this run; null = the manifest's)
 await phpxe.tray.set({tooltip: '3 requests today', attention: true});
 await phpxe.shell.open('https://example.com');  // the browser (pages open web addresses only; files from PHP)
 await phpxe.window.bounds();                    // {x, y, width, height} on the screen

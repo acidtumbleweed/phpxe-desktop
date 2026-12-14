@@ -115,6 +115,18 @@ pub struct BackgroundConfig {
     /// where a background app opens what it shows by itself (desktop widgets).
     #[serde(default)]
     pub on_start: Option<String>,
+    /// A path of the app the launcher asks for (GET) every `minutes` while it runs, window or not: work that has to
+    /// happen now and then without anyone looking (checking for updates, a sync).
+    #[serde(default)]
+    pub timer: Option<TimerConfig>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TimerConfig {
+    pub path: String,
+    /// 1 to 1440.
+    pub minutes: u32,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -310,6 +322,11 @@ impl Manifest {
         if let Some(p) = &self.background.on_start {
             if !p.starts_with('/') || p.contains("..") {
                 bail!("\"background.onStart\" is a path of the app, like \"/start\"");
+            }
+        }
+        if let Some(t) = &self.background.timer {
+            if !t.path.starts_with('/') || t.path.contains("..") || !(1..=1440).contains(&t.minutes) {
+                bail!("\"background.timer\" is {{\"path\": \"/tick\", \"minutes\": 1 to 1440}}");
             }
         }
         for (id, v) in &self.offers {
@@ -513,6 +530,16 @@ mod tests {
         assert!(!ok(r#"{"phpxe": ">=1"}"#), "phpxe is in vendor");
         assert!(!ok(r#"{"a.b": ">=1"}"#), "not itself");
         assert!(!ok(r#"{"../x": ">=1"}"#), "an id");
+    }
+
+    #[test]
+    fn timer() {
+        let ok = |t: &str| Manifest::parse(&format!(r#"{{"id": "a.b", "name": "x", "background": {{"timer": {t}}}}}"#)).is_ok();
+        assert!(ok(r#"{"path": "/tick", "minutes": 30}"#));
+        assert!(!ok(r#"{"path": "tick", "minutes": 30}"#));
+        assert!(!ok(r#"{"path": "/tick", "minutes": 0}"#));
+        assert!(!ok(r#"{"path": "/tick", "minutes": 2000}"#));
+        assert!(!ok(r#"{"path": "/../x", "minutes": 5}"#));
     }
 
     #[test]

@@ -105,8 +105,9 @@ webview: WebKitGTK 4.1 on Linux) + PHP's built-in server + a PHP library (php/sr
   over gio (no tray crate: tray-icon/ksni added 1.3 MB); made even before org.kde.StatusNotifierWatcher exists
   (at login the panel often starts after the apps; it registers whenever one appears, `Tray::shown()` = one has it now,
   `App::has_tray()`); started at login with no panel yet = no window for `TRAY_WAIT` (env PHPXE_TRAY_WAIT), then minimised, `PHPXE_NO_TRAY` off. D-Bus replies are tuples: build them with
-  `Variant::tuple_from_iter` (a Rust tuple holding a Variant serialises as `(v)`). `Manifest::keeps_running()`; app.rs
-  hides instead of exiting / minimises without a tray. `autostart.rs` = XDG autostart (`--phpxe-background`, off =
+  `Variant::tuple_from_iter` (a Rust tuple holding a Variant serialises as `(v)`). `Manifest::keeps_running()`, over which
+  `App::keep_override` (`app.keepRunning`, `Desktop::KeepRunning`: an app's own setting, per run) wins; app.rs hides
+  instead of exiting / minimises without a tray. `background.timer` = `get_path` every `minutes` on a thread (as `start_hook`). `autostart.rs` = XDG autostart (`--phpxe-background`, off =
   `Hidden=true`, only removed with its marker). Local API: `server.rs` advert (0600, temp + rename, pid-checked removal)
   + router.php (secret header, no `Origin`, only the prefixes; `PHPXE_LOCAL_API`) + `php/src/LocalApi.php`.
   e2e: `tests/e2e/background-session.sh` with `tray-host.py` (a stand-in watcher; needs python3 gi).
