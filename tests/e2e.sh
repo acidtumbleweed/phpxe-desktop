@@ -30,6 +30,35 @@ echo "== build (system PHP)"
 echo "== run"
 run_app "$work/e2e"
 
+echo "== hand-over: an app file runs through a newer installed command"
+# A stand-in for a newer installed phpxe-desktop: answers the probe as $1, notes how it was run, then is the real one.
+# shellcheck disable=SC2016 # the script is written with literal $1, $*, $@
+fake() {
+    mkdir -p "$HOME/.local/bin"
+    printf '#!/usr/bin/env bash\nif [ "$1" = --phpxe-launcher ]; then echo '"'"'{"version":"%s","gui":true,"handover":1}'"'"'; exit; fi\necho "$*" >>"%s"\nexec "%s" "$@"\n' "$1" "$work/handover.log" "$bin" >"$HOME/.local/bin/phpxe-desktop"
+    chmod 755 "$HOME/.local/bin/phpxe-desktop"
+    rm -f "$work/handover.log"
+}
+# shellcheck disable=SC2016 # PHP code
+own=$("$bin" --phpxe-launcher | php -r 'echo json_decode(stream_get_contents(STDIN))->version;')
+# shellcheck disable=SC2016
+newer=$(php -r '$v = explode(".", $argv[1]); $v[2]++; echo implode(".", $v);' "$own")
+fake "$newer"
+out=$("$work/e2e" --phpxe-version 2>&1)
+if grep -qx -- "--phpxe-run-file $work/e2e --phpxe-version" "$work/handover.log" 2>/dev/null && grep -q "phpxe-desktop $newer" <<<"$out" && grep -q "e2e" <<<"$out"; then echo "ok   a newer installed command runs the app"; else echo "FAIL hand-over to a newer command: $out"; fail=1; fi
+fake "$newer"; run_app "$work/e2e"
+if grep -q -- "^--phpxe-run-file $work/e2e" "$work/handover.log" 2>/dev/null; then echo "ok   the whole app (windows, bridge, server) runs through the hand-over"; else echo "FAIL the app didn't run through the hand-over"; fail=1; fi
+rm -f "$work/handover.log"; PHPXE_NO_HANDOVER=1 "$work/e2e" --phpxe-version >/dev/null 2>&1
+if [ ! -e "$work/handover.log" ]; then echo "ok   PHPXE_NO_HANDOVER=1 keeps the file's own launcher"; else echo "FAIL PHPXE_NO_HANDOVER"; fail=1; fi
+fake "$own"; "$work/e2e" --phpxe-version >/dev/null 2>&1
+if [ ! -e "$work/handover.log" ]; then echo "ok   the same version: no hand-over"; else echo "FAIL the same version handed over"; fail=1; fi
+# shellcheck disable=SC2016
+fake "$(php -r '$v = explode(".", $argv[1]); $v[1]++; $v[2] = 0; echo implode(".", $v);' "$own")"; "$work/e2e" --phpxe-version >/dev/null 2>&1
+if [ ! -e "$work/handover.log" ]; then echo "ok   another minor (0.x): no hand-over"; else echo "FAIL another minor handed over"; fail=1; fi
+fake "$newer"; chmod 775 "$HOME/.local/bin/phpxe-desktop"; "$work/e2e" --phpxe-version >/dev/null 2>&1
+if [ ! -e "$work/handover.log" ]; then echo "ok   a command others can write: no hand-over"; else echo "FAIL a group-writable command was run"; fail=1; fi
+rm -f "$HOME/.local/bin/phpxe-desktop"
+
 echo "== a page to open (--phpxe-page): the first start, then a second start moving the running window"
 "$bin" build "$root/tests/e2e/page" -o "$work/e2e-page" >/dev/null
 pages=$HOME/.local/share/dev.phpxe.e2epage/pages.txt

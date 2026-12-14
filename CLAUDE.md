@@ -7,6 +7,12 @@ webview: WebKitGTK 4.1 on Linux) + PHP's built-in server + a PHP library (php/sr
 - **One binary, two roles**: `main.rs` looks for a payload at the end of its own file (`payload::find`: trailer
   `[zip len u64 LE][sha256][PHPXEAP1]`): with one it's that app (`launch::app_main`), without it's the CLI (`cli.rs`).
   `build` = this launcher's own bytes (`payload::launcher_bytes`) + a zip of `app/…` (+ `runtime/…` when bundled).
+- **Hand-over** (`handover.rs`): an app file (GUI launcher) probes the installed command (`setup::bin_dir` user, then
+  system; trusted = owned by the user or root, file and folder not group/other-writable) with `--phpxe-launcher` (JSON
+  version/gui/handover) and, when it's newer and `^` its own version, `exec`s `<command> --phpxe-run-file <file> args`
+  (env `PHPXE_HANDED_OVER`; off with `PHPXE_NO_HANDOVER=1`). main.rs answers both. So code run inside an app must use
+  the payload's `file`, never `current_exe()`, for the app file (current_exe may be the installed command). A change
+  to what `--phpxe-run-file` means bumps `handover::HANDOVER`. e2e: a stand-in command in tests/e2e.sh.
 - **Manifest** = `manifest.rs` (`phpxe-desktop.json`, serde camelCase, `deny_unknown_fields`): a new key = a field
   there + `check()` if it can be wrong + the README table (+ `examples/hello` if the template should show it).
   Placeholders in env/mounts/folders = `Places::expand` ({data} {cache} {app} {home} {downloads} {version} {hash}).

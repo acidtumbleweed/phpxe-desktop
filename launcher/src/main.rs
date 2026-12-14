@@ -9,6 +9,7 @@ mod app;
 mod autostart;
 mod cli;
 mod console;
+mod handover;
 mod install;
 mod launch;
 mod manifest;
@@ -31,8 +32,25 @@ fn main() {
     if let Some(code) = install::dialog_child(&args) {
         std::process::exit(code);
     }
-    let exe = std::env::current_exe().expect("can't find this program");
+    // The hand-over (handover.rs): what this launcher is, asked by an app file built with an older one…
+    if args.first().map(String::as_str) == Some(handover::PROBE) {
+        println!("{}", handover::describe());
+        return;
+    }
+    // …and that app file, run with this launcher instead of its own.
+    let (exe, args) = match args.split_first() {
+        Some((flag, rest)) if flag == handover::RUN_FILE && !rest.is_empty() => (std::path::PathBuf::from(&rest[0]), rest[1..].to_vec()),
+        _ => (std::env::current_exe().expect("can't find this program"), args),
+    };
     let found = payload::find(&exe);
+    if std::env::current_exe().ok().as_ref() != Some(&exe) && !matches!(found, Ok(Some(_))) {
+        eprintln!("Error: {} isn't an app file", exe.display());
+        std::process::exit(1);
+    }
+    // An app file whose launcher is older than the installed command's runs through that one (never returns then).
+    if matches!(found, Ok(Some(_))) && std::env::current_exe().ok().as_ref() == Some(&exe) {
+        handover::maybe(&exe, &args);
+    }
     // This computer's settings for apps' windows (settings.rs: the DMA-BUF renderer off with NVIDIA's driver, …),
     // while this process has no other threads; only for an app or `run` (the other commands open no window, and
     // `settings` shows the environment as it is).

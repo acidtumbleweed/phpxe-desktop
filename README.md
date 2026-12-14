@@ -177,6 +177,19 @@ phpxe-desktop build [folder] [--mode bundled|system] [--runtime <php>] [-o <file
 phpxe-desktop inspect dist/notes
 ```
 
+### Launcher fixes reach built apps
+
+A built file carries the launcher it was built with. When it starts, it asks the installed `phpxe-desktop` command
+(`~/.local/bin`, then `/usr/local/bin`) what it is, and when that one is **newer and compatible** (`^` the file's
+launcher version: the same minor while 0.x, the same major from 1.0) it runs the app through it instead, so launcher
+fixes reach every installed app with `phpxe-desktop update`, without a new release of each app. The app, its PHP and
+its data are the same either way; only the launcher changes.
+
+It never hands over to a command someone else could have changed (it must belong to you or root and not be writable
+by group or others), never to a console launcher, and never twice. `PHPXE_NO_HANDOVER=1` keeps the file's own
+launcher. Console apps always use their own. A command older than this feature doesn't answer, so nothing changes
+with it.
+
 ### Bundled: PHP inside the file (the usual choice)
 
 The file runs on any computer, whatever PHP it has or doesn't have. The PHP it carries comes from a **runtime**:
