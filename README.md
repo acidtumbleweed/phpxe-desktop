@@ -161,7 +161,7 @@ An app is a folder with a `phpxe-desktop.json`:
 | `background.*` | `tray` (an icon in the tray with Open and Quit; closing the last window leaves it running there), `keepRunning` (default: `tray`; without a tray, closing minimises instead), `autostart` (start at login without a window, from the install on; the person can switch it off), `onStart` (a path of the app, such as `/start`, that the launcher GETs once the server is up, with or without a window: for work that has to happen at every start, like opening desktop widgets). See [Background apps](#background-apps). |
 | `localApi` | URL prefixes other programs of the same OS user may call, such as `["/v1/"]`. See [A local API](#a-local-api). |
 | `offers` | What the app offers other apps, by their id: `{"com.acidtumbleweed.xewidget": {"widgets": [...]}}`. Copied as it is into installed.json when it's installed, so those apps can see it without starting this one (each reads its own entry; up to 64 KB). |
-| `build.mode` | `bundled` (PHP inside the file) or `system` (this computer's PHP, from the runtime config); console apps also `script` (one PHP file). |
+| `build.mode` | `bundled` (PHP inside the file), `fetched` (no PHP inside: the newest on the computer that fits, else the runtime it was built with, downloaded once; window apps) or `system` (this computer's PHP, from the runtime config); console apps also `script` (one PHP file). |
 | `build.runtime` | The PHP to bundle: a runtime name, a folder, a `.tar.gz`, or a php binary. By default, the newest stored runtime that fits. |
 | `build.before` | Commands run in the app folder before packaging. |
 | `build.protect` | How the code is carried: `none` (default), `strip` or `pack`. See [Protecting the code](#protecting-the-code). |
@@ -172,7 +172,7 @@ An app is a folder with a `phpxe-desktop.json`:
 ## Building
 
 ```bash
-phpxe-desktop build [folder] [--mode bundled|system] [--runtime <php>] [-o <file>] [--skip-before]
+phpxe-desktop build [folder] [--mode bundled|fetched|system] [--runtime <php>] [-o <file>] [--skip-before]
                      [--protect none|strip|pack] [--sign [<key file>|env]]
 phpxe-desktop inspect dist/notes
 ```
@@ -196,19 +196,40 @@ The file runs on any computer, whatever PHP it has or doesn't have. The PHP it c
 
 ```bash
 phpxe-desktop runtime pack /usr/bin/php8.3      # from an installed PHP: its extensions and libraries
-phpxe-desktop runtime fetch 8.3                 # a static PHP built by this project (the "runtimes" release)
+phpxe-desktop runtime fetch 8.4                 # the newest static PHP 8.4 of the runtimes index
 phpxe-desktop runtime import php-8.3-static-linux-x86_64.tar.gz      # … or one you built
 phpxe-desktop runtime list
 ```
 
-- **Static runtimes** are one self-contained binary with the extensions compiled in, built by this repository's
-  *Static PHP* workflow with [static-php-cli](https://github.com/crazywhalecc/static-php-cli). They run on every Linux
+- **Static runtimes** are one self-contained binary with the extensions compiled in, built with
+  [static-php-cli](https://github.com/crazywhalecc/static-php-cli) by the public
+  [phpxe-runtimes](https://github.com/acidtumbleweed/phpxe-runtimes) repository, which publishes each new PHP
+  release on its own (its `index.json` lists them; a published runtime is never replaced). They run on every Linux
   and are the right choice for apps you hand out.
 - **Packed runtimes** are made from a PHP installed here. `runtime pack` copies the binary, the extensions its ini
   files load (in order), and every shared library they need except glibc's. They run on this distribution and newer
   ones, which is quick for your own machines and for testing.
 
 A build checks that the runtime fits the app's `php.version` and `php.extensions` before it writes anything.
+
+### Fetched: PHP shared between apps, downloaded only when needed
+
+The file carries no PHP (a few MB instead of ~30–80), only a **pin**: the runtime of the
+[runtimes index](https://github.com/acidtumbleweed/phpxe-runtimes) it was built and tested with (`fetch.json`: its
+name, PHP version, extensions, URL and sha256). When it starts it uses the **newest PHP on the computer that fits**
+`php.version` and `php.extensions`: one another app brought (bundled ones are shared too), one downloaded for another
+fetched app, or one of yours in `runtime list`. Only when none fits does it download its pinned runtime, once, checked
+against the sha256, into the shared `~/.cache/phpxe-desktop/runtimes/`, where every app that fits it finds it.
+
+```bash
+phpxe-desktop build --mode fetched                          # the newest runtime in the index that fits the app
+phpxe-desktop build --mode fetched --runtime php-8.4.28-b1  # … or that one
+dist/notes --prefetch                                       # get its PHP ready now (stores do this after a download)
+```
+
+The build downloads the pinned runtime too (to check it and to protect the code with it). `PHPXE_RUNTIMES_INDEX` points
+at another index (a URL or a file). Uninstalling never downloads. `inspect` shows the pin; `info --json` shows `mode:
+fetched` with the PHP it would use now.
 
 ### System: this computer's PHP
 
@@ -372,7 +393,7 @@ met (it still starts). `installed.json` keeps the app's `name`, `requires` and `
 without opening them. Stores fetch them: xe-market installs or updates the apps and the command a new app or version
 needs before it, refuses a version whose needs clash with another installed app's, and warns before removing an app
 others need. `info --json` lists every installed app with its needs checked here (`apps`: `needs` = each requirement
-with the version installed, `php` = bundled, or for a system app the PHP it would get or why none fits and the
+with the version installed, `php` = bundled, fetched (`using` = the PHP it would take now, `pinned` = its own), or for a system app the PHP it would get or why none fits and the
 extensions the nearest PHP lacks); xe-control shows them with what to do about each.
 
 ## Background apps

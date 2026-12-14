@@ -30,9 +30,11 @@ Making an app
   phpxe-desktop run [folder] [-- <app arguments>]
                               Run it while you work on it: reloads when files change,
                               F12 opens the inspector; a console app runs in this terminal
-  phpxe-desktop build [folder] [--mode bundled|system|script] [--runtime <php>] [-o <file>]
+  phpxe-desktop build [folder] [--mode bundled|fetched|system|script] [--runtime <php>] [-o <file>]
                     [--protect none|strip|pack] [--sign [<key file>|env]]
-                              The whole app as one executable file (dist/<name>); script = a
+                              The whole app as one executable file (dist/<name>); fetched = no
+                              PHP inside: the newest on the computer that fits, else the runtime
+                              it's built with (from the runtimes index), downloaded once; script = a
                               console app as one PHP file run by the computer's php; --protect
                               strips the PHP or packs it into a phar, --sign writes <file>.sig
                               (no key given: env PHPXE_SIGNING_KEY, else your key file)
@@ -61,7 +63,7 @@ PHP
                                        A PHP to bundle, made from an installed one
   phpxe-desktop runtime import <file.tar.gz|folder> [--name n]
                                        A PHP to bundle, e.g. a static build
-  phpxe-desktop runtime fetch [8.3]    Download the static PHP built by this project
+  phpxe-desktop runtime fetch [8.4|<name>]  Download a static PHP from the runtimes index
   phpxe-desktop runtime info <name>    php -i of a runtime, run as apps run it
 
   phpxe-desktop doctor [folder]  Is everything in place?
@@ -470,7 +472,9 @@ fn build(args: &[&str]) -> Result<()> {
         built.file.display(),
         built.file.display()
     );
-    if built.mode != "bundled" {
+    if built.mode == "fetched" {
+        println!("\nIt carries no PHP: it uses the newest on the computer that fits, else downloads PHP {} once.", built.runtime.as_ref().map(|r| r.version.as_str()).unwrap_or("?"));
+    } else if built.mode != "bundled" {
         println!(
             "\nIt needs {} wherever it runs, with PHP {}.",
             if built.mode == "script" { "php on the PATH" } else { "phpxe-desktop's runtime config (or php on the PATH)" },
@@ -549,6 +553,7 @@ fn inspect(file: &Path) -> Result<()> {
     let mut zip = zip::ZipArchive::new(payload::Slice::open(&p)?)?;
     let (mut app_files, mut app_bytes, mut rt_bytes) = (0, 0u64, 0u64);
     let mut rt = None;
+    let mut pin: Option<crate::fetch::Entry> = None;
     for i in 0..zip.len() {
         let e = zip.by_index(i)?;
         let name = e.name()?.to_string();
@@ -560,13 +565,22 @@ fn inspect(file: &Path) -> Result<()> {
         }
         if name == "runtime/runtime.json" {
             rt = Some(serde_json::from_reader::<_, runtime::RuntimeInfo>(e)?);
+        } else if name == crate::fetch::PIN_FILE {
+            pin = serde_json::from_reader(e).ok();
         }
     }
     println!("{} {} ({})", m.name, m.version, m.id);
     println!("  app:     {app_files} files, {:.1} MB", app_bytes as f64 / 1_048_576.0);
-    match rt {
-        Some(r) => println!("  PHP:     {} {} ({}), {:.1} MB, {}", r.version, r.kind, r.target, rt_bytes as f64 / 1_048_576.0, r.extensions.join(" ")),
-        None => println!("  PHP:     this computer's ({})", if m.php.version.is_empty() { "any version" } else { &m.php.version }),
+    match (rt, pin) {
+        (Some(r), _) => println!("  PHP:     {} {} ({}), {:.1} MB, {}", r.version, r.kind, r.target, rt_bytes as f64 / 1_048_576.0, r.extensions.join(" ")),
+        (None, Some(e)) => println!(
+            "  PHP:     fetched: the newest on the computer that fits {}, else {} ({:.1} MB, {})",
+            if m.php.version.is_empty() { "any version" } else { &m.php.version },
+            e.name,
+            e.size as f64 / 1_048_576.0,
+            e.url
+        ),
+        (None, None) => println!("  PHP:     this computer's ({})", if m.php.version.is_empty() { "any version" } else { &m.php.version }),
     }
     println!("  payload: {} (sha256 {})", p.len, &p.hash[..16]);
     Ok(())
@@ -680,7 +694,25 @@ fn runtime_cmd(args: &[&str]) -> Result<()> {
             );
         }
         ["fetch", rest @ ..] => {
-            let minor = rest.first().copied().unwrap_or(DEFAULT_STATIC);
+            // From the runtimes index (phpxe-runtimes): a name there, or the newest of a minor ("8.4"), or the newest.
+            let want = rest.first().copied();
+            match crate::fetch::index() {
+                Ok(all) => {
+                    let here = crate::fetch::target();
+                    let entry = all
+                        .iter()
+                        .filter(|e| crate::fetch::runs_here(&e.target) && want.is_none_or(|w| e.name == w || e.php == w || e.php.starts_with(&format!("{w}."))))
+                        .max_by(|a, b| version::compare(&a.php, &b.php).then(a.build.cmp(&b.build)))
+                        .cloned()
+                        .with_context(|| format!("the runtimes index has no PHP {} for {here}", want.unwrap_or("")))?;
+                    eprintln!("Downloading {} ({:.0} MB)", entry.name, entry.size as f64 / 1_048_576.0);
+                    let dir = crate::fetch::download(&entry)?;
+                    let name = opts.get("name").cloned().unwrap_or_else(|| entry.name.clone());
+                    return runtime_cmd(&["import", dir.to_str().unwrap(), "--name", &name]);
+                }
+                Err(e) => eprintln!("The runtimes index can't be read ({e:#}): using the \"{RUNTIMES_TAG}\" release"),
+            }
+            let minor = want.unwrap_or(DEFAULT_STATIC);
             let file = format!("php-{minor}-static-linux-{}.tar.gz", std::env::consts::ARCH);
             let tmp = package::TempDir::new("fetch")?;
             eprintln!("Downloading {file} (the \"{RUNTIMES_TAG}\" release of {})", setup::REPO);
@@ -918,8 +950,16 @@ fn apps_json() -> Vec<serde_json::Value> {
             // The file's own manifest when it can be read (a script app or a missing file: the record alone).
             let found = payload::find(&i.file).ok().flatten();
             let manifest = found.as_ref().and_then(|p| launch::payload_manifest(p).ok());
+            let mut pin: Option<crate::fetch::Entry> = None;
             let bundled = found.as_ref().and_then(|p| payload::Slice::open(p).ok()).and_then(|s| zip::ZipArchive::new(s).ok())
-                .map(|mut z| z.by_name("runtime/runtime.json").is_ok());
+                .map(|mut z| {
+                    if let Ok(mut f) = z.by_name(crate::fetch::PIN_FILE) {
+                        let mut t = String::new();
+                        let _ = std::io::Read::read_to_string(&mut f, &mut t);
+                        pin = serde_json::from_str(&t).ok();
+                    }
+                    z.by_name("runtime/runtime.json").is_ok()
+                });
             let requires = manifest.as_ref().map(|m| m.requires.clone()).unwrap_or_else(|| i.requires.clone());
             let needs: Vec<serde_json::Value> = crate::requires::check_all(&requires, &mut command)
                 .into_iter()
@@ -927,6 +967,12 @@ fn apps_json() -> Vec<serde_json::Value> {
                 .collect();
             let php = match (&manifest, bundled) {
                 (Some(_), Some(true)) => serde_json::json!({ "mode": "bundled" }),
+                (Some(m), Some(false)) if pin.is_some() => {
+                    let pin = pin.as_ref().unwrap();
+                    let using = crate::fetch::best_local(&m.php).map(|(dir, i)| serde_json::json!({ "version": i.version, "folder": dir }));
+                    serde_json::json!({ "mode": "fetched", "version": m.php.version, "extensions": m.php.extensions, "using": using,
+                        "pinned": { "name": pin.name, "php": pin.php, "url": pin.url, "size": pin.size } })
+                }
                 (Some(m), Some(false)) => {
                     let (using, problem) = match runtime::system_for(&m.php) {
                         Ok(p) => (Some(serde_json::json!({ "version": p.version, "binary": p.binary, "source": p.source })), None),

@@ -27,8 +27,14 @@ webview: WebKitGTK 4.1 on Linux) + PHP's built-in server + a PHP library (php/sr
   first, else newest that fits; probes cached in ~/.cache/phpxe-desktop/probes.json). Requirements = `Php::problems`
   (version ranges in `version.rs`, same rules as xepress plugin `requires`). Runtimes to bundle live in
   ~/.local/share/phpxe-desktop/runtimes (`package::stored`): `runtime pack` (`pack.rs`: binary + ini-loaded extensions in
-  order + ldd libraries minus glibc's) or `runtime import/fetch` (static ones from the Static PHP workflow's
-  `runtimes` release).
+  order + ldd libraries minus glibc's) or `runtime import/fetch` (static ones from the public phpxe-runtimes repo's
+  `index.json`, `fetch::INDEX`; the old `runtimes` release only when the index can't be read). **Fetched** apps
+  (`fetch.rs`, build.mode `fetched`, window apps): the zip holds `fetch.json` (the pinned index entry) and no
+  `runtime/`; `launch::php_for` takes the newest local runtime that fits (`fetch::local`: shared runtimes + the store,
+  never system PHPs; `runs_here` = the arch's linux target, any libc suffix), else downloads the pin (curl, sha256) into
+  the shared root as `<sha256[..16]>`, and writes that name in the version folder's `.runtime` (so the sweep keeps
+  it). `--phpxe-prefetch` gets it ready; uninstall never downloads. `PHPXE_RUNTIMES_INDEX` = another index (tests:
+  a file). e2e: "fetched PHP" in tests/e2e.sh.
 - **Server** (`server.rs`): `php -S 127.0.0.1:<port> -t docroot router.php`, own process group + PDEATHSIG, port
   stable per id (`stable_port`) so the webview's storage stays, workers 4. `assets/router.php`: Host check, token
   (`?__phpxe=` → HttpOnly cookie → 303), mounts (realpath inside; html/svg/xml get `CSP: sandbox`), docroot files

@@ -159,6 +159,10 @@ pub fn unpack_with(p: &Payload, root: &Path, runtimes: &Path) -> Result<PathBuf>
     if target.join(".complete").exists() {
         // Its shared PHP gone (cleared by hand)? Unpack just that again.
         let Ok(rid) = fs::read_to_string(target.join(".runtime")) else { return Ok(target) };
+        // A fetched app's runtime isn't in its file: it gets one again when it starts (crate::fetch).
+        if target.join(crate::fetch::PIN_FILE).exists() {
+            return Ok(target);
+        }
         if runtimes.join(rid.trim()).join(".complete").exists() {
             return Ok(target);
         }

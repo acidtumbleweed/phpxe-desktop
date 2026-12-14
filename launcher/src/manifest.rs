@@ -156,8 +156,9 @@ pub struct WindowConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct BuildConfig {
-    /// "bundled" (PHP inside the file) or "system" (the PHP this computer has, from its runtime config); console apps
-    /// also "script" (one PHP file run by the `php` on the PATH: no launcher, no PHP inside).
+    /// "bundled" (PHP inside the file), "fetched" (no PHP inside: the newest on the computer that fits, else the
+    /// runtime it was built with, downloaded once; window apps) or "system" (the PHP this computer has, from its
+    /// runtime config); console apps also "script" (one PHP file run by the `php` on the PATH: no launcher, no PHP inside).
     #[serde(default = "default_mode")]
     pub mode: String,
     /// Paths to leave out of the package (gitignore-like: "tests/", "*.md", "storage/**").
@@ -301,8 +302,11 @@ impl Manifest {
         if self.kind == "console" && (self.background.tray || self.background.autostart || !self.local_api.is_empty()) {
             bail!("a console app has no \"background\" or \"localApi\" (they need the app's server)");
         }
-        if !matches!(self.build.mode.as_str(), "bundled" | "system" | "script") {
-            bail!("\"build.mode\" is \"bundled\", \"system\" or \"script\"");
+        if !matches!(self.build.mode.as_str(), "bundled" | "fetched" | "system" | "script") {
+            bail!("\"build.mode\" is \"bundled\", \"fetched\", \"system\" or \"script\"");
+        }
+        if self.build.mode == "fetched" && self.is_console() {
+            bail!("\"build.mode\": \"fetched\" is for window apps");
         }
         if self.build.mode == "script" && !self.is_console() {
             bail!("\"build.mode\": \"script\" is for console apps (\"kind\": \"console\")");

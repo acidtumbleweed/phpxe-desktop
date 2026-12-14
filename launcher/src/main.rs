@@ -9,6 +9,7 @@ mod app;
 mod autostart;
 mod cli;
 mod console;
+mod fetch;
 mod handover;
 mod install;
 mod launch;

@@ -120,6 +120,10 @@ pub fn unpack(p: &Payload) -> Result<(Manifest, PathBuf)> {
 
 /// The PHP for an unpacked app: its own when it carries one, else this computer's.
 pub fn php_for(m: &Manifest, version_dir: &Path) -> Result<Php> {
+    // A fetched app: the newest PHP on this computer's collection that fits, else the one it was built with.
+    if let Some(pin) = crate::fetch::pin_of(version_dir) {
+        return crate::fetch::php_for(&m.php, version_dir, &pin);
+    }
     match payload::runtime_of(version_dir) {
         Some(rt) => runtime::bundled(&rt),
         None => runtime::system_for(&m.php),
@@ -133,6 +137,7 @@ const APP_HELP: &str = "Options:
   --where              Where it keeps its data, cache and files
   --background         Start without a window (in the tray), as at login
   --page=/path         Open at this page of the app (a running copy's window goes there)
+  --prefetch           Get its PHP ready (an app built without one downloads it once) and exit
   --version            Its version
   --help               This
 Each also as --phpxe-<option> (a console app's own options are its own: it takes only those).";
@@ -162,7 +167,7 @@ pub fn app_page(p: &str) -> bool {
 /// The launcher's own options: `--phpxe-<name>` always, `--<name>` too for window apps (a console app's arguments
 /// are all its own). Returns the option names found and the arguments left for the app.
 pub fn split_options(args: &[String], console: bool) -> (Vec<String>, Vec<String>) {
-    const NAMES: &[&str] = &["install", "system", "uninstall", "purge", "where", "version", "help", "background"];
+    const NAMES: &[&str] = &["install", "system", "uninstall", "purge", "where", "version", "help", "background", "prefetch"];
     let mut ours = Vec::new();
     let mut rest = Vec::new();
     for a in args {
@@ -199,9 +204,20 @@ pub fn app_main(p: Payload, args: Vec<String>) -> Result<()> {
         }
         return Ok(());
     }
-    let php = php_for(&m, &dir);
     if has("uninstall") {
-        return install::uninstall(&m, &places, php.ok().as_ref(), has("purge"));
+        // Never a download to uninstall: a fetched app without a PHP that fits here goes without its hooks.
+        let php = match crate::fetch::pin_of(&dir) {
+            Some(_) => crate::fetch::best_local(&m.php).and_then(|(d, _)| runtime::bundled(&d).ok()),
+            None => php_for(&m, &dir).ok(),
+        };
+        return install::uninstall(&m, &places, php.as_ref(), has("purge"));
+    }
+    let php = php_for(&m, &dir);
+    if has("prefetch") {
+        // Stores call this after downloading a fetched app, so its first start doesn't wait for PHP.
+        let php = php?;
+        println!("{} runs with {}", m.name, php.source);
+        return Ok(());
     }
     if has("install") {
         let php = php?;

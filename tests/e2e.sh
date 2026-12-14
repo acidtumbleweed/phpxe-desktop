@@ -125,6 +125,40 @@ echo "== bundled PHP (packed from $(command -v php))"
 # No PHP on the PATH at all: it must still run.
 PATH=/usr/sbin:/sbin:/bin:/usr/bin.none run_app env PATH=/usr/bin "$work/e2e-bundled" || true
 
+echo "== fetched PHP (no PHP inside: the newest here that fits, else the pinned one, downloaded once)"
+# A runtimes index of our own (file://) with the packed runtime as its only entry.
+store=$HOME/.local/share/phpxe-desktop/runtimes
+shared=$HOME/.cache/phpxe-desktop/runtimes
+mkdir -p "$work/index"
+tar -czf "$work/index/e2e-php.tar.gz" -C "$store" e2e-php
+# shellcheck disable=SC2016 # PHP code in single quotes
+fetch_index() { # sha256
+    php -r '$v = json_decode(file_get_contents($argv[1]), true); echo json_encode(["format" => 1, "runtimes" => [[
+        "name" => "e2e-php-b1", "php" => $v["version"], "build" => 1, "kind" => $v["kind"], "target" => $v["target"],
+        "extensions" => $v["extensions"], "url" => "file://" . $argv[2], "sha256" => $argv[3], "size" => filesize($argv[2])]]]);' \
+        "$store/e2e-php/runtime.json" "$work/index/e2e-php.tar.gz" "$1" >"$work/index/index.json"
+}
+export PHPXE_RUNTIMES_INDEX=$work/index/index.json
+fetch_index 0000000000000000000000000000000000000000000000000000000000000000
+"$bin" build "$root/tests/e2e/app" --mode fetched -o "$work/e2e-fetched" >/dev/null 2>&1 \
+    && { echo "FAIL a runtime whose sha256 doesn't match was used"; fail=1; } || echo "ok   a runtime whose sha256 doesn't match is refused"
+fetch_index "$(sha256sum "$work/index/e2e-php.tar.gz" | cut -d' ' -f1)"
+"$bin" build "$root/tests/e2e/app" --mode fetched -o "$work/e2e-fetched"
+"$bin" inspect "$work/e2e-fetched" | grep "PHP:.*fetched" && echo "ok   pinned, not carried" || { echo "FAIL inspect"; fail=1; }
+{ unzip -l "$work/e2e-fetched" 2>/dev/null || true; } | grep -q " runtime/" && { echo "FAIL it carries PHP"; fail=1; } || echo "ok   no PHP inside"
+# Nothing here fits: the first start downloads the pinned one (into the shared folder, kept while the app uses it).
+mv "$store/e2e-php" "$work/e2e-php.away"
+rm -rf "$shared"
+"$work/e2e-fetched" --prefetch | grep -q "$shared/" && echo "ok   downloaded when nothing fits" || { echo "FAIL prefetch"; fail=1; }
+ls "$HOME"/.cache/dev.phpxe.e2e/versions/*/.runtime >/dev/null 2>&1 && echo "ok   the version folder names it" || { echo "FAIL no .runtime"; fail=1; }
+PATH=/usr/sbin:/sbin:/bin:/usr/bin.none run_app env PATH=/usr/bin "$work/e2e-fetched" || true
+# A runtime of this computer that fits is used instead (no download: the index is gone).
+mv "$work/e2e-php.away" "$store/e2e-php"
+rm -rf "$shared"
+export PHPXE_RUNTIMES_INDEX=$work/none.json
+"$work/e2e-fetched" --prefetch | grep -q "$store/e2e-php" && echo "ok   a local PHP that fits wins" || { echo "FAIL local runtime"; fail=1; }
+unset PHPXE_RUNTIMES_INDEX
+
 echo "== packed (protect pack) and signed"
 "$bin" key new "$work/sign.key" >/dev/null
 "$bin" build "$root/tests/e2e/app" --protect pack --sign "$work/sign.key" -o "$work/e2e-packed"

@@ -35,8 +35,11 @@ pub struct Built {
 pub fn build(dir: &Path, opts: &BuildOptions) -> Result<Built> {
     let m = Manifest::load(dir)?;
     let mode = opts.mode.clone().unwrap_or_else(|| m.build.mode.clone());
-    if !matches!(mode.as_str(), "bundled" | "system" | "script") {
-        bail!("--mode is bundled, system or script");
+    if !matches!(mode.as_str(), "bundled" | "fetched" | "system" | "script") {
+        bail!("--mode is bundled, fetched, system or script");
+    }
+    if mode == "fetched" && m.is_console() {
+        bail!("--mode fetched is for window apps (a console app: bundled, system or script)");
     }
     if mode == "script" && !m.is_console() {
         bail!("--mode script is for console apps (\"kind\": \"console\")");
@@ -75,6 +78,19 @@ pub fn build(dir: &Path, opts: &BuildOptions) -> Result<Built> {
     } else {
         None
     };
+    // Fetched: the runtime the app is built with (the newest in the runtimes index that fits, or --runtime <name>),
+    // downloaded now (checked, and used to protect the code) and pinned in fetch.json, not carried.
+    let pin = if mode == "fetched" {
+        let entry = crate::fetch::choose(&crate::fetch::index()?, &m.php, opts.runtime.as_deref().or(m.build.runtime.as_deref()))?;
+        let rt_dir = crate::fetch::download(&entry)?;
+        let problems = runtime::bundled(&rt_dir)?.problems(&m.php);
+        if !problems.is_empty() {
+            bail!("the runtime {} doesn't fit: {}", entry.name, problems.join("; "));
+        }
+        Some((entry, rt_dir))
+    } else {
+        None
+    };
 
     let out = match &opts.out {
         Some(o) => o.clone(),
@@ -97,9 +113,9 @@ pub fn build(dir: &Path, opts: &BuildOptions) -> Result<Built> {
     let (src_dir, files) = if protect == "none" {
         (dir.to_path_buf(), files)
     } else {
-        let php = match &rt {
-            Some((rt_dir, _, _)) => runtime::bundled(rt_dir)?,
-            None => runtime::system_for(&m.php).context("protecting the code needs PHP (with phar for pack)")?,
+        let php = match (&rt, &pin) {
+            (Some((rt_dir, _, _)), _) | (None, Some((_, rt_dir))) => runtime::bundled(rt_dir)?,
+            _ => runtime::system_for(&m.php).context("protecting the code needs PHP (with phar for pack)")?,
         };
         staged = TempDir::new("protect")?;
         protect_code(dir, &files, &staged.0, &m, &php, &protect)?;
@@ -125,6 +141,10 @@ pub fn build(dir: &Path, opts: &BuildOptions) -> Result<Built> {
                 add_file(&mut z, &f, &format!("runtime/{rel}"), false)?;
             }
         }
+        if let Some((entry, _)) = &pin {
+            z.start_file(crate::fetch::PIN_FILE, SimpleFileOptions::default())?;
+            z.write_all(serde_json::to_string_pretty(entry)?.as_bytes())?;
+        }
         z.finish()?;
     }
     let launcher = if mode == "script" {
@@ -135,7 +155,7 @@ pub fn build(dir: &Path, opts: &BuildOptions) -> Result<Built> {
         payload::launcher_bytes(&std::env::current_exe()?)?
     };
     payload::write(&out, &launcher, zip_bytes.get_ref())?;
-    Ok(Built { size: fs::metadata(&out)?.len(), file: out, files: count, runtime: rt.map(|(_, i, _)| i), mode, protect })
+    Ok(Built { size: fs::metadata(&out)?.len(), file: out, files: count, runtime: rt.map(|(_, i, _)| i).or_else(|| pin.map(|(e, _)| RuntimeInfo { version: e.php, extensions: e.extensions, kind: e.kind, target: e.target })), mode, protect })
 }
 
 /// The front of a script build (build.mode "script"): PHP that unpacks and runs the zip after it.
