@@ -99,6 +99,8 @@ for f in "$HOME/.local/bin/phpxe-desktop-e2e" "$HOME/.local/share/applications/d
     if [ -e "$f" ]; then echo "FAIL still there: $f"; fail=1; else echo "ok   removed $f"; fi
 done
 [ -e "$data/hook-before-uninstall" ] && echo "ok   before-uninstall hook" || { echo "FAIL before-uninstall hook"; fail=1; }
+[ -e "$HOME/.cache/dev.phpxe.e2e/versions" ] && { echo "FAIL the unpacked copy stayed after uninstall"; fail=1; } || echo "ok   uninstall removes the unpacked copy"
+[ -d "$data" ] && echo "ok   uninstall keeps its data" || { echo "FAIL uninstall removed its data"; fail=1; }
 "$work/e2e" --uninstall --purge >/dev/null
 [ -e "$data" ] && { echo "FAIL --purge left $data"; fail=1; } || echo "ok   --purge"
 

@@ -352,7 +352,7 @@ A built file installs itself, so there's nothing else to make:
 ./notes --install            # for you: ~/.local/share/phpxe-desktop/apps/<id>/, ~/.local/bin/<command>,
                              # a menu entry, its icon, its file types
 sudo ./notes --install --system   # for everyone: /opt/phpxe-desktop/<id>/, /usr/local/{bin,share}
-./notes --uninstall          # removes exactly what the install added (its data stays)
+./notes --uninstall          # removes exactly what the install added + the copies it ran from (its data stays)
 ./notes --uninstall --purge  # … and its data and cache
 ./notes --where              # where it keeps things
 ./notes --background         # start as at login (background apps: in the tray)

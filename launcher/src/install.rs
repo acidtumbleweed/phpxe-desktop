@@ -268,6 +268,10 @@ pub fn uninstall(m: &Manifest, app: &Places, php: Option<&Php>, purge: bool) -> 
     if purge {
         remove_data(app);
     }
+    // The copies it ran from (and a shared PHP only it used) aren't its data: they go either way.
+    if !rec.system {
+        crate::payload::forget_unpacked(&m.id);
+    }
     let purge_flag = if m.is_console() { "--phpxe-purge" } else { "--purge" };
     println!("{} is uninstalled{}.", m.name, if purge { ", with its data".to_string() } else { format!(" (its data stays; {purge_flag} removes it)") });
     Ok(())

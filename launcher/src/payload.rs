@@ -313,7 +313,30 @@ pub fn extract_where<R: Read + Seek>(zip: &mut zip::ZipArchive<R>, to: &Path, ke
 /// A version folder is in use while a running copy holds its lock file (written by the launcher at start).
 fn in_use(dir: &Path) -> bool {
     let Ok(pids) = fs::read_to_string(dir.join(".running")) else { return false };
-    pids.lines().filter_map(|l| l.trim().parse::<u32>().ok()).any(|pid| Path::new(&format!("/proc/{pid}")).exists())
+    let me = std::process::id();
+    pids.lines().filter_map(|l| l.trim().parse::<u32>().ok()).any(|pid| pid != me && Path::new(&format!("/proc/{pid}")).exists())
+}
+
+/// An uninstalled app's unpacked copies (`<cache>/<id>/versions/*`), then the shared runtimes nothing uses any more.
+/// A copy some other process still runs from stays (its next start after an install unpacks again anyway).
+pub fn forget_unpacked(id: &str) {
+    let cache = dirs::cache_dir().unwrap_or_else(|| PathBuf::from("/tmp"));
+    let root = cache.join(id).join("versions");
+    if let Ok(entries) = fs::read_dir(&root) {
+        for e in entries.flatten() {
+            let path = e.path();
+            let name = e.file_name().to_string_lossy().to_string();
+            // Complete copies, and half-made ones (".<hash>.<pid>") whose unpacking process is gone.
+            let dead_tmp = name.starts_with('.')
+                && name.rsplit('.').next().and_then(|p| p.parse::<u32>().ok()).is_some_and(|pid| !Path::new(&format!("/proc/{pid}")).exists());
+            if (path.join(".complete").exists() && !in_use(&path)) || dead_tmp {
+                let _ = fs::remove_dir_all(&path);
+            }
+        }
+    }
+    let _ = fs::remove_dir(&root);
+    let _ = fs::remove_dir(cache.join(id));
+    sweep_runtimes(&runtimes_root(), Some(&cache));
 }
 
 /// Marks a version folder as used by this process (so another copy's update doesn't remove it underneath us).
