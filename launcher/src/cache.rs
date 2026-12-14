@@ -91,7 +91,9 @@ pub fn clear(id: &str, dir: &Path, declared: &[CacheEntry], keys: &[String]) -> 
     }
     let all = parts(dir, declared);
     for k in keys {
-        if !all.iter().any(|p| &p.key == k) {
+        // phpxe-desktop's own parts may simply not be there (nothing unpacked yet): nothing to clear, not a mistake.
+        let own = matches!(k.as_str(), "copy" | "web" | "logs" | "site" | "other");
+        if !own && !all.iter().any(|p| &p.key == k) {
             bail!("there's no part \"{k}\" here (there are: {})", all.iter().map(|p| p.key.as_str()).collect::<Vec<_>>().join(", "));
         }
     }
@@ -202,9 +204,11 @@ mod tests {
         assert!(p.iter().find(|x| x.key == "site").unwrap().keep);
 
         assert!(clear("com.example.c", &dir, &declared, &["nope".into()]).is_err());
+        assert!(clear("com.example.c", &dir, &declared, &["app:other".into()]).is_err());
         let freed = clear("com.example.c", &dir, &declared, &["web".into(), "app:thumbs".into(), "copy".into()]).unwrap();
         assert_eq!(freed, 150);
         assert!(!dir.join("webview/WebKitCache").exists() && !dir.join("thumbs").exists() && !dir.join("versions").exists());
+        assert_eq!(clear("com.example.c", &dir, &declared, &["copy".into()]).unwrap(), 0, "nothing unpacked: nothing to clear");
         assert!(dir.join("webview/localstorage/y").exists() && dir.join("index.db").exists() && dir.join("logs/php.log").exists());
 
         // While a copy runs, nothing is cleared.
