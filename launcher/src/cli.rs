@@ -71,6 +71,10 @@ PHP
                                  Settings for every app's window: dmabuf, compositing, hardwareVideo
                                  (auto|on|off), backend (auto|x11|wayland), graphics/media variables
   phpxe-desktop info --json      Version, settings and PHP runtimes, for programs (xe-control)
+  phpxe-desktop cache <app id> [--json] [--clear part,part]
+                                 What an app keeps in its cache folder, part by part (its unpacked
+                                 copy, web cache, logs, what the app lists, saved page data), and
+                                 clearing parts; clearing \"copy\" makes the next start unpack it fresh
   phpxe-desktop version
 
 This tool
@@ -105,6 +109,11 @@ pub fn main(args: Vec<String>) -> Result<()> {
         ["doctor", rest @ ..] => doctor(rest)?,
         ["settings", rest @ ..] => crate::settings::command(rest)?,
         ["info", rest @ ..] => info(rest)?,
+        ["cache", rest @ ..] => {
+            let (pos, o) = parse(rest, &["json"])?;
+            let [id] = pos.as_slice() else { bail!("phpxe-desktop cache <app id> [--json] [--clear part,part]") };
+            crate::cache::command(id, o.contains_key("json"), o.get("clear").map(String::as_str))?
+        }
         [other, ..] => bail!("there's no command \"{other}\"\n\n{HELP}"),
     }
     Ok(())
@@ -991,8 +1000,14 @@ fn apps_json() -> Vec<serde_json::Value> {
                 }
                 _ => serde_json::json!({ "mode": "unknown" }),
             };
+            // Its icon as installed (the biggest picture: an SVG, else the largest PNG size folder).
+            let icon = i.files.iter().filter(|f| f.to_string_lossy().contains("/icons/hicolor/")).max_by_key(|f| {
+                let s = f.to_string_lossy();
+                if s.ends_with(".svg") { u32::MAX } else { s.split("/hicolor/").nth(1).and_then(|r| r.split('x').next()).and_then(|n| n.parse().ok()).unwrap_or(0) }
+            });
             serde_json::json!({ "id": i.id, "name": manifest.as_ref().map(|m| m.name.clone()).unwrap_or(i.name.clone()), "version": i.version,
-                "kind": i.kind, "system": i.system, "file": i.file, "needs": needs, "php": php })
+                "kind": i.kind, "system": i.system, "file": i.file, "needs": needs, "php": php, "icon": icon,
+                "running": crate::cache::running(&crate::cache::folder(&i.id)), "fileFound": found.is_some() })
         })
         .collect()
 }

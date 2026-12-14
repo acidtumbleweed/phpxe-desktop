@@ -253,6 +253,8 @@ namespace PhpxeDesktop\Script
             'name' => $m['name'] ?? $m['id'], 'requires' => (object) ($m['requires'] ?? [])];
         if (!empty($m['offers']))
             $record['offers'] = $m['offers'];
+        if (!empty($m['cache']))
+            $record['cache'] = $m['cache'];
         file_put_contents("$base/installed.json", json_encode($record, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES));
         if (!empty($m['install']['afterInstall']))
             hook($m, $places, $m['install']['afterInstall'], 'after install');

@@ -110,4 +110,10 @@ webview: WebKitGTK 4.1 on Linux) + PHP's built-in server + a PHP library (php/sr
   `Hidden=true`, only removed with its marker). Local API: `server.rs` advert (0600, temp + rename, pid-checked removal)
   + router.php (secret header, no `Origin`, only the prefixes; `PHPXE_LOCAL_API`) + `php/src/LocalApi.php`.
   e2e: `tests/e2e/background-session.sh` with `tray-host.py` (a stand-in watcher; needs python3 gi).
+- **Cache parts** (`cache.rs`, `phpxe-desktop cache <id> [--json] [--clear a,b]`, xe-control's Clean up): `copy`
+  (versions/ + run/: clearing = a fresh unpack at the next start, xe-control's Repair), `web` (webview's `WEB_CACHE`
+  folders), `logs`, `app:<path>` per manifest `cache` entry (`CacheEntry`; never a `CACHE_RESERVED` name; copied into
+  installed.json, `declared()` re-checks it), `site` (the rest of webview/: sign-ins, settings; `keep`), `other`
+  (`keep`). Nothing clears while a version folder is `in_use`; paths never leave the cache folder. `info --json` apps
+  carry `icon` (the installed hicolor file), `running` and `fileFound`.
 - Keep the release launcher small (profile.release: opt-level s, lto, strip, panic abort); it's in every app.

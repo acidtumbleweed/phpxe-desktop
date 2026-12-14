@@ -311,7 +311,7 @@ pub fn extract_where<R: Read + Seek>(zip: &mut zip::ZipArchive<R>, to: &Path, ke
 }
 
 /// A version folder is in use while a running copy holds its lock file (written by the launcher at start).
-fn in_use(dir: &Path) -> bool {
+pub fn in_use(dir: &Path) -> bool {
     let Ok(pids) = fs::read_to_string(dir.join(".running")) else { return false };
     let me = std::process::id();
     pids.lines().filter_map(|l| l.trim().parse::<u32>().ok()).any(|pid| pid != me && Path::new(&format!("/proc/{pid}")).exists())
@@ -336,6 +336,12 @@ pub fn forget_unpacked(id: &str) {
     }
     let _ = fs::remove_dir(&root);
     let _ = fs::remove_dir(cache.join(id));
+    sweep_runtimes(&runtimes_root(), Some(&cache));
+}
+
+/// Removes the shared runtimes no app's unpacked copy uses (after clearing an app's copies).
+pub fn sweep_unused_runtimes() {
+    let cache = dirs::cache_dir().unwrap_or_else(|| PathBuf::from("/tmp"));
     sweep_runtimes(&runtimes_root(), Some(&cache));
 }
 

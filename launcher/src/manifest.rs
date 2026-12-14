@@ -72,7 +72,31 @@ pub struct Manifest {
     /// as it is into installed.json, so those apps can see it without starting this one. Each app reads its own entry.
     #[serde(default)]
     pub offers: BTreeMap<String, serde_json::Value>,
+    /// What the app keeps in its cache folder, so people can choose what to clear (`phpxe-desktop cache`, xe-control):
+    /// each a path inside `{cache}`, named and explained. Copied into installed.json like `offers`.
+    #[serde(default)]
+    pub cache: Vec<CacheEntry>,
 }
+
+/// One thing an app keeps in its cache folder.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CacheEntry {
+    /// A folder or file inside the cache folder, e.g. "thumbs".
+    pub path: String,
+    /// Its name for people: "Thumbnails".
+    pub label: String,
+    /// What clearing it means: "Made again when you open a folder (slow for big ones)".
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub about: String,
+    /// Better kept: clearing it costs people something (shown with a warning, never picked by default).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keep: bool,
+}
+
+/// The cache folder's own parts (phpxe-desktop's): an app's `cache` entries can't name them.
+pub const CACHE_RESERVED: &[&str] = &["versions", "run", "logs", "webview"];
+pub const MAX_CACHE_ENTRIES: usize = 20;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -296,6 +320,21 @@ impl Manifest {
         if serde_json::to_string(&self.offers)?.len() > MAX_OFFERS {
             bail!("\"offers\" is over {} KB", MAX_OFFERS >> 10);
         }
+        if self.cache.len() > MAX_CACHE_ENTRIES {
+            bail!("\"cache\" lists at most {MAX_CACHE_ENTRIES} things");
+        }
+        for (n, c) in self.cache.iter().enumerate() {
+            let top = c.path.split('/').next().unwrap_or_default();
+            if !clean_relative(&c.path) || CACHE_RESERVED.contains(&top) {
+                bail!("\"cache\": \"{}\" isn't a path inside the cache folder (not {})", c.path, CACHE_RESERVED.join(", "));
+            }
+            if c.label.trim().is_empty() || c.label.chars().count() > 60 || c.about.chars().count() > 300 {
+                bail!("\"cache\": \"{}\" needs a \"label\" (up to 60 characters; \"about\" up to 300)", c.path);
+            }
+            if self.cache[..n].iter().any(|o| o.path == c.path) {
+                bail!("\"cache\": \"{}\" is listed twice", c.path);
+            }
+        }
         if !matches!(self.window.backend.as_deref(), None | Some("x11") | Some("wayland")) {
             bail!("\"window.backend\" is \"x11\" or \"wayland\"");
         }
@@ -474,6 +513,20 @@ mod tests {
         assert!(!ok(r#"{"phpxe": ">=1"}"#), "phpxe is in vendor");
         assert!(!ok(r#"{"a.b": ">=1"}"#), "not itself");
         assert!(!ok(r#"{"../x": ">=1"}"#), "an id");
+    }
+
+    #[test]
+    fn cache_entries() {
+        let ok = |c: &str| Manifest::parse(&format!(r#"{{"id": "a.b", "name": "x", "cache": {c}}}"#)).is_ok();
+        assert!(ok(r#"[{"path": "thumbs", "label": "Thumbnails", "about": "Made again", "keep": true}]"#));
+        assert!(ok(r#"[{"path": "a/b.db", "label": "Index"}]"#));
+        assert!(!ok(r#"[{"path": "../x", "label": "X"}]"#));
+        assert!(!ok(r#"[{"path": "/tmp", "label": "X"}]"#));
+        assert!(!ok(r#"[{"path": "versions/x", "label": "X"}]"#));
+        assert!(!ok(r#"[{"path": "webview", "label": "X"}]"#));
+        assert!(!ok(r#"[{"path": "x", "label": ""}]"#));
+        assert!(!ok(r#"[{"path": "x", "label": "X"}, {"path": "x", "label": "Y"}]"#));
+        assert!(!ok(r#"[{"path": "x", "label": "X", "what": 1}]"#));
     }
 
     #[test]

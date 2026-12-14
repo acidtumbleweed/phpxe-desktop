@@ -34,6 +34,9 @@ pub struct Installed {
     /// The manifest's `offers` (what it offers other apps, by their id), read by those apps without starting this one.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub offers: std::collections::BTreeMap<String, serde_json::Value>,
+    /// The manifest's `cache` (what it keeps in its cache folder), for `phpxe-desktop cache` when the file can't be read.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cache: Vec<crate::manifest::CacheEntry>,
 }
 
 fn window_kind() -> String {
@@ -145,7 +148,7 @@ pub fn install(m: &Manifest, file: &Path, app: &Places, php: &Php, system: bool)
     files.push(link.clone());
 
     if m.is_console() {
-        let record = Installed { id: m.id.clone(), version: m.version.clone(), file: target.clone(), system, files, kind: m.kind.clone(), command: command.clone(), name: m.name.clone(), requires: m.requires.clone(), offers: m.offers.clone() };
+        let record = Installed { id: m.id.clone(), version: m.version.clone(), file: target.clone(), system, files, kind: m.kind.clone(), command: command.clone(), name: m.name.clone(), requires: m.requires.clone(), offers: m.offers.clone(), cache: m.cache.clone() };
         fs::write(p.base.join("installed.json"), serde_json::to_string_pretty(&record)?)?;
         if let Some(script) = &m.install.after_install {
             hook(m, app, php, script, "after install");
@@ -223,7 +226,7 @@ pub fn install(m: &Manifest, file: &Path, app: &Places, php: &Php, system: bool)
     files.push(desktop);
 
     refresh(&p);
-    let record = Installed { id: m.id.clone(), version: m.version.clone(), file: target.clone(), system, files, kind: m.kind.clone(), command: command.clone(), name: m.name.clone(), requires: m.requires.clone(), offers: m.offers.clone() };
+    let record = Installed { id: m.id.clone(), version: m.version.clone(), file: target.clone(), system, files, kind: m.kind.clone(), command: command.clone(), name: m.name.clone(), requires: m.requires.clone(), offers: m.offers.clone(), cache: m.cache.clone() };
     fs::write(p.base.join("installed.json"), serde_json::to_string_pretty(&record)?)?;
     // Start at login, unless the person already chose (a system install leaves it to each person: app.autostart).
     if m.background.autostart && !system && !crate::autostart::decided(m) {

@@ -7,6 +7,7 @@
 #[cfg(feature = "gui")]
 mod app;
 mod autostart;
+mod cache;
 mod cli;
 mod console;
 mod fetch;

@@ -113,6 +113,8 @@ phpxe-desktop settings set dmabuf off       # dmabuf | compositing | hardwareVid
 phpxe-desktop settings env GST_DEBUG 2      # one of your own (no value = remove it)
 phpxe-desktop settings reset
 phpxe-desktop info --json                   # version, settings, PHP runtimes and installed apps' needs (what xe-control reads)
+phpxe-desktop cache com.example.notes       # what an app keeps in ~/.cache/<id>, part by part (--json for programs)
+phpxe-desktop cache com.example.notes --clear web,logs   # clear parts (not while the app runs)
 ```
 
 ## An app
@@ -161,6 +163,7 @@ An app is a folder with a `phpxe-desktop.json`:
 | `background.*` | `tray` (an icon in the tray with Open and Quit; closing the last window leaves it running there), `keepRunning` (default: `tray`; without a tray, closing minimises instead), `autostart` (start at login without a window, from the install on; the person can switch it off), `onStart` (a path of the app, such as `/start`, that the launcher GETs once the server is up, with or without a window: for work that has to happen at every start, like opening desktop widgets). See [Background apps](#background-apps). |
 | `localApi` | URL prefixes other programs of the same OS user may call, such as `["/v1/"]`. See [A local API](#a-local-api). |
 | `offers` | What the app offers other apps, by their id: `{"com.acidtumbleweed.xewidget": {"widgets": [...]}}`. Copied as it is into installed.json when it's installed, so those apps can see it without starting this one (each reads its own entry; up to 64 KB). |
+| `cache` | What the app keeps in its cache folder (`{cache}`), so people can choose what to clear (`phpxe-desktop cache`, xe-control's Clean up): `[{"path": "thumbs", "label": "Thumbnails", "about": "Made again when you open a folder", "keep": false}]`. `path` is inside the cache folder (not `versions`, `run`, `logs` or `webview`: phpxe-desktop names those itself), `label` up to 60 characters, `about` up to 300, `keep: true` = better kept (clearing costs people something). Up to 20; copied into installed.json. An app with `cache` needs phpxe-desktop 0.5.23 or newer to install. |
 | `build.mode` | `bundled` (PHP inside the file), `fetched` (no PHP inside: the newest on the computer that fits, else the runtime it was built with, downloaded once; window apps) or `system` (this computer's PHP, from the runtime config); console apps also `script` (one PHP file). |
 | `build.runtime` | The PHP to bundle: a runtime name, a folder, a `.tar.gz`, or a php binary. By default, the newest stored runtime that fits. |
 | `build.before` | Commands run in the app folder before packaging. |
