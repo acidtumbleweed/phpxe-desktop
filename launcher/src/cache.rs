@@ -31,7 +31,15 @@ pub fn folder(id: &str) -> PathBuf {
 
 /// Is a copy of the app running (one of its unpacked versions in use)?
 pub fn running(dir: &Path) -> bool {
-    fs::read_dir(dir.join("versions")).map(|d| d.flatten().any(|e| crate::payload::in_use(&e.path()))).unwrap_or(false)
+    !users(dir).is_empty()
+}
+
+/// The processes running the app, from every unpacked copy's `.running` (for `phpxe-desktop stop`).
+pub fn users(dir: &Path) -> Vec<u32> {
+    let mut pids: Vec<u32> = fs::read_dir(dir.join("versions")).map(|d| d.flatten().flat_map(|e| crate::payload::users(&e.path())).collect()).unwrap_or_default();
+    pids.sort_unstable();
+    pids.dedup();
+    pids
 }
 
 /// What the app says it keeps: its file's manifest, else its install record. Entries are checked again here

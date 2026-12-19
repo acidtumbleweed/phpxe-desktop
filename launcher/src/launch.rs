@@ -95,7 +95,6 @@ pub fn private_dir() -> Result<PathBuf> {
     Ok(dir)
 }
 
-#[cfg(feature = "gui")]
 /// The app's control socket: short (a socket path has a ~100 byte limit) and private (in `private_dir`). The same for
 /// every run of the app (and of each of its profiles), so a second start finds the first.
 pub fn control_path(id: &str, dev: bool, profile: Option<&str>) -> Result<PathBuf> {

@@ -99,6 +99,18 @@ wait_for 10 sh -c "! kill -0 $pid 2>/dev/null" && ok "tray Quit: it ends" || { n
 wait_for 5 sh -c "! test -f '$advert'"
 kill $host 2>/dev/null; wait $host 2>/dev/null
 
+echo "-- stopped from outside (phpxe-desktop stop: xe-control's Stop)"
+bin=${E2E_BIN:-phpxe-desktop}
+"$app" --background &
+pid=$!
+wait_for 15 test -f "$advert" || no "no advert"
+sleep 1
+out=$("$bin" stop dev.phpxe.e2e-bg --json 2>&1)
+if grep -q "\"asked\":\[$pid\]" <<<"$out" && grep -q '"running":false' <<<"$out"; then ok "stop: asked through its socket, gone"; else no "stop: $out"; fi
+wait_for 5 sh -c "! kill -0 $pid 2>/dev/null" && ok "stop: the process ended" || { no "still running after stop"; kill $pid; }
+out=$("$bin" stop dev.phpxe.e2e-bg 2>&1)
+grep -q "isn't running" <<<"$out" && ok "stop: nothing to stop says so" || no "stop again: $out"
+
 echo "-- without a tray"
 export PHPXE_TRAY_WAIT=2
 "$app" --background &

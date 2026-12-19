@@ -75,6 +75,9 @@ PHP
                                  What an app keeps in its cache folder, part by part (its unpacked
                                  copy, web cache, logs, what the app lists, saved page data), and
                                  clearing parts; clearing \"copy\" makes the next start unpack it fresh
+  phpxe-desktop stop <app id> [--json] [--force]
+                                 End a running app (its windows, or in the tray): it's asked to quit,
+                                 one that doesn't is ended; --force kills one that won't stop
   phpxe-desktop version
 
 This tool
@@ -113,6 +116,11 @@ pub fn main(args: Vec<String>) -> Result<()> {
             let (pos, o) = parse(rest, &["json"])?;
             let [id] = pos.as_slice() else { bail!("phpxe-desktop cache <app id> [--json] [--clear part,part]") };
             crate::cache::command(id, o.contains_key("json"), o.get("clear").map(String::as_str))?
+        }
+        ["stop", rest @ ..] => {
+            let (pos, o) = parse(rest, &["json", "force"])?;
+            let [id] = pos.as_slice() else { bail!("phpxe-desktop stop <app id> [--json] [--force]") };
+            crate::stop::command(id, o.contains_key("json"), o.contains_key("force"))?
         }
         [other, ..] => bail!("there's no command \"{other}\"\n\n{HELP}"),
     }

@@ -312,9 +312,32 @@ pub fn extract_where<R: Read + Seek>(zip: &mut zip::ZipArchive<R>, to: &Path, ke
 
 /// A version folder is in use while a running copy holds its lock file (written by the launcher at start).
 pub fn in_use(dir: &Path) -> bool {
-    let Ok(pids) = fs::read_to_string(dir.join(".running")) else { return false };
+    !users(dir).is_empty()
+}
+
+/// The processes (other than this one) running from a version folder, by its `.running` file.
+pub fn users(dir: &Path) -> Vec<u32> {
     let me = std::process::id();
-    pids.lines().filter_map(|l| l.trim().parse::<u32>().ok()).any(|pid| pid != me && Path::new(&format!("/proc/{pid}")).exists())
+    fs::read_to_string(dir.join(".running")).unwrap_or_default().lines().filter_map(alive).filter(|&pid| pid != me).collect()
+}
+
+/// A process's start time (clock ticks since boot, from /proc/<pid>/stat): with the pid it names one process for
+/// good, where a pid alone is given out again to some other process once this one is gone.
+pub fn proc_start(pid: u32) -> Option<u64> {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let after_name = &stat[stat.rfind(')')? + 1..];
+    after_name.split_whitespace().nth(19)?.parse().ok()
+}
+
+/// A line of `.running` ("pid start", or just "pid" from older launchers): the process it names, while it's still
+/// that process (a pid alone: while any process has the pid).
+fn alive(line: &str) -> Option<u32> {
+    let mut parts = line.split_whitespace();
+    let pid: u32 = parts.next()?.parse().ok()?;
+    match parts.next() {
+        Some(start) => (proc_start(pid)? == start.parse::<u64>().ok()?).then_some(pid),
+        None => Path::new(&format!("/proc/{pid}")).exists().then_some(pid),
+    }
 }
 
 /// An uninstalled app's unpacked copies (`<cache>/<id>/versions/*`), then the shared runtimes nothing uses any more.
@@ -345,19 +368,48 @@ pub fn sweep_unused_runtimes() {
     sweep_runtimes(&runtimes_root(), Some(&cache));
 }
 
-/// Marks a version folder as used by this process (so another copy's update doesn't remove it underneath us).
+/// Marks a version folder as used by this process (so another copy's update doesn't remove it underneath us): a
+/// line "pid start" (lines of processes that are gone are dropped).
 pub fn mark_running(dir: &Path) {
     let file = dir.join(".running");
-    let mut pids: Vec<String> = fs::read_to_string(&file).unwrap_or_default().lines().map(String::from).collect();
-    pids.retain(|p| p.trim().parse::<u32>().map(|pid| Path::new(&format!("/proc/{pid}")).exists()).unwrap_or(false));
-    pids.push(std::process::id().to_string());
-    let _ = fs::write(file, pids.join("\n"));
+    let me = std::process::id();
+    let mut lines: Vec<String> = fs::read_to_string(&file).unwrap_or_default().lines().filter(|l| alive(l).is_some_and(|pid| pid != me)).map(String::from).collect();
+    lines.push(match proc_start(me) {
+        Some(start) => format!("{me} {start}"),
+        None => me.to_string(),
+    });
+    let _ = fs::write(file, lines.join("\n"));
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    #[test]
+    fn running_marks() {
+        let dir = std::env::temp_dir().join(format!("phpxe-running-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let me = std::process::id();
+        let start = proc_start(me).expect("our own start time");
+        assert!(start > 0);
+        // Older launchers wrote the pid alone: it counts while any process has the pid (init always does).
+        fs::write(dir.join(".running"), "1").unwrap();
+        assert_eq!(users(&dir), vec![1]);
+        assert!(in_use(&dir));
+        // With a start time, a pid handed out again to another process doesn't; nor a pid nobody has, ourselves, or nonsense.
+        fs::write(dir.join(".running"), format!("1 {}\n4194303 1\n{me} {start}\nnonsense\n", proc_start(1).unwrap_or(0) + 1)).unwrap();
+        assert!(users(&dir).is_empty());
+        // Our parent, with its real start time, counts; marking adds us and drops the lines of processes that are gone.
+        let ppid = unsafe { libc::getppid() } as u32;
+        let pstart = proc_start(ppid).unwrap();
+        fs::write(dir.join(".running"), format!("{ppid} {pstart}\n4194303\n4194302 7")).unwrap();
+        mark_running(&dir);
+        assert_eq!(fs::read_to_string(dir.join(".running")).unwrap(), format!("{ppid} {pstart}\n{me} {start}"));
+        assert_eq!(users(&dir), vec![ppid]);
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn round_trip() {

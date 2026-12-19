@@ -19,8 +19,10 @@ webview: WebKitGTK 4.1 on Linux) + PHP's built-in server + a PHP library (php/sr
 - **Unpacking**: `~/.cache/<id>/versions/<hash16>/` once (`.complete`); a bundled `runtime/` goes to the shared
   `~/.cache/phpxe-desktop/runtimes/<id16>/` (id = hash of its entries' names/sizes/CRCs, `payload::runtime_id`), named in the
   version folder's `.runtime` (`runtime_of`; an older folder's own runtime/ still works), unpacked again if cleared, and
-  swept when no version folder names it (`sweep_runtimes`); `.running` pids keep a version folder from being
-  removed by a newer one; two starts at once each unpack into a tmp folder and the loser keeps the winner's (never
+  swept when no version folder names it (`sweep_runtimes`); `.running` lines ("pid start-time", `payload::mark_running`;
+  a pid alone from older launchers) keep a version folder from being removed by a newer one and say an app is running
+  (`payload::users/in_use`, `cache::users/running`, `info --json` `running`: a pid given out again to another process
+  doesn't count); two starts at once each unpack into a tmp folder and the loser keeps the winner's (never
   remove a complete folder in `unpack`: another copy may be running from it). Never write into it at run time: data = `{data}` (~/.local/share/<id>), cache = `{cache}`.
 - **PHP**: bundled = `runtime/` (`runtime::bundled`: `-n`, or `-c php.ini -d extension_dir=ext` + `PHP_INI_SCAN_DIR=`
   + `LD_LIBRARY_PATH=lib` for packed ones); system = `runtimes.json` (user over /etc, or `$PHPXE_RUNTIMES`; default
@@ -56,7 +58,9 @@ webview: WebKitGTK 4.1 on Linux) + PHP's built-in server + a PHP library (php/sr
   only on the app's origin, top frame) → ipc → `App::command`. WebKit gives the ipc handler to EVERY frame, so each
   window has a `key` (`Win.key`, put into bridge.js as `__KEY__`) and a message without it is dropped: a new bridge
   call must go through `call()` (which sends `key`). PHP → control socket (`launch::control_path`: in
-  $XDG_RUNTIME_DIR, 0600, short name; JSON lines with the run's token; `app.activate` without one = a second start)
+  $XDG_RUNTIME_DIR, 0600, short name; JSON lines with the run's token; `app.activate` (a second start) and `app.quit`
+  (`phpxe-desktop stop <id> [--json] [--force]`, `stop.rs`: every process in `.running` asked through its socket (the
+  profile's from its cmdline), then SIGTERM, --force SIGKILL; xe-control's Stop) without one)
   → the same `App::command` with `trusted = true`. **A new command** = a branch in `App::command` + bridge.js (if
   pages get it) + `Desktop.php` (if PHP gets it) + README tables + the e2e app. Pages may never open files/programs
   (`shell.open` is http(s)/mailto for them); keep that line.

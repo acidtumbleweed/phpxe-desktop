@@ -24,6 +24,7 @@ mod server;
 mod settings;
 mod setup;
 mod sign;
+mod stop;
 #[cfg(feature = "gui")]
 mod tray;
 mod version;

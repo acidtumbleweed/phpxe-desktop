@@ -1589,7 +1589,8 @@ mod tests {
 // region Control socket
 
 /// The socket PHP (and a second start of the app) talks through: only this user can open it (0600), and every
-/// command but "app.activate" needs the run's token.
+/// command but "app.activate" (a second start) and "app.quit" (`phpxe-desktop stop`, xe-control's Stop) needs the
+/// run's token: those two do what the user's own desktop can do anyway, show the app or end it.
 pub fn control_listener(path: &Path) -> Result<UnixListener> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
@@ -1621,7 +1622,7 @@ fn serve(conn: UnixStream, token: &str, proxy: &EventLoopProxy<UserEvent>) -> Re
             Err(_) => json!({"ok": false, "error": "that isn't JSON"}),
             Ok(msg) => {
                 let cmd = msg["cmd"].as_str().unwrap_or("").to_string();
-                if cmd != "app.activate" && msg["token"].as_str() != Some(token) {
+                if cmd != "app.activate" && cmd != "app.quit" && msg["token"].as_str() != Some(token) {
                     json!({"ok": false, "error": "wrong token"})
                 } else {
                     let (tx, rx) = mpsc::channel();

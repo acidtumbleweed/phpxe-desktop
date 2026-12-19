@@ -115,6 +115,7 @@ phpxe-desktop settings reset
 phpxe-desktop info --json                   # version, settings, PHP runtimes and installed apps' needs (what xe-control reads)
 phpxe-desktop cache com.example.notes       # what an app keeps in ~/.cache/<id>, part by part (--json for programs)
 phpxe-desktop cache com.example.notes --clear web,logs   # clear parts (not while the app runs)
+phpxe-desktop stop com.example.notes        # end a running app: asked to quit, then ended (--force kills; --json for programs)
 ```
 
 ## An app
