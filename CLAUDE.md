@@ -80,8 +80,10 @@ webview: WebKitGTK 4.1 on Linux) + PHP's built-in server + a PHP library (php/sr
   needs no bookkeeping): `view.title/url/loading/icon/fullscreen/closed/newWindow`. `create` (window.open/_blank) makes a
   **related** view (`related_view`: the pop-up keeps its opener) and a middle/Ctrl click (`decide-policy`) a fresh one,
   both hidden, told as `view.newWindow {view, url, new}`: the page shows, moves or closes it. Full screen hides the bar
-  (`bar_of`). `shortcuts: [...]` → `accelerator()` → `gtk::accelerator_parse`, matched in the GTK window's
-  key-press-event before the focused widget sees it → `window.shortcut {key}`. e2e: "views" in tests/e2e/app.
+  (`bar_of`). `shortcuts: [...]` → `parse_shortcuts` → `accelerator()` → `gtk::accelerator_parse`, kept in `Win.shortcuts`
+  (an `Rc<RefCell>` the key-press handler reads, so `window.setShortcuts` replaces them), matched in the GTK window's
+  key-press-event before the focused widget sees it → `window.shortcut {key}`. `view.newWindow` carries `kind`
+  (popup | link). e2e: "views" in tests/e2e/app.
 - **The tool installs itself** (`setup.rs`): `setup` copies the running file to ~/.local/bin (or /usr/local/bin,
   `--system`) by temp name + rename, `update` = `download()` (public URL, then `gh`: the repo is private) + `verify()`
   (.sha256) + the same install; no command from a file that isn't the installed one = `offer()` (tty prompt, else an rfd

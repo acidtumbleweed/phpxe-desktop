@@ -51,6 +51,7 @@
       list: () => call('window.list'),
       devtools: win('devtools'),
       setBar: (height, opts = {}) => call('window.setBar', { ...opts, height }),
+      setShortcuts: (shortcuts, opts = {}) => call('window.setShortcuts', { ...opts, shortcuts }),
     },
     // Views: web pages of any site under a window's bar (a window opened with {bar: <height>}), as a browser's tabs.
     view: {

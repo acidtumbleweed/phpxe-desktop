@@ -77,6 +77,8 @@ struct Win {
     browser: bool,
     /// Not shown yet: it appears once its page has committed (`UserEvent::Ready`).
     waiting: bool,
+    /// The key combinations the page asked to hear about (`shortcuts` at open, `window.setShortcuts` later).
+    shortcuts: Shortcuts,
     /// `window.focus` came before it was shown: it takes the focus when it appears.
     focus_when_shown: bool,
     /// normal | below | above, asked again when it's first shown.
@@ -517,15 +519,7 @@ impl App {
         let skip_taskbar = flag("skipTaskbar", desktop);
         // Key combinations the page wants told about (`window.shortcut`) whichever part of the window has the keyboard,
         // a view (another site's page) included: "ctrl+t", "ctrl+shift+tab", "alt+left", "f5".
-        let mut shortcuts: Vec<(String, u32, gtk::gdk::ModifierType)> = Vec::new();
-        for sc in opts.get("shortcuts").and_then(Value::as_array).into_iter().flatten() {
-            let name = sc.as_str().ok_or_else(|| anyhow!("a shortcut is a string like \"ctrl+t\""))?;
-            let (key, mods) = accelerator(name).map(|a| gtk::accelerator_parse(&a)).unwrap_or((0, gtk::gdk::ModifierType::empty()));
-            if key == 0 {
-                bail!("\"{name}\" isn't a shortcut (like \"ctrl+t\", \"ctrl+shift+tab\", \"alt+left\" or \"f5\")");
-            }
-            shortcuts.push((name.to_string(), key, mods));
-        }
+        let shortcuts: Shortcuts = std::rc::Rc::new(std::cell::RefCell::new(parse_shortcuts(opts.get("shortcuts"))?));
         // A bar: the page takes `bar` pixels at the top and views (`view.open`) fill the rest.
         let bar = match opts.get("bar") {
             None => None,
@@ -564,13 +558,18 @@ impl App {
             gtk::prelude::GtkWindowExt::set_skip_pager_hint(window.gtk_window(), true);
         }
         let id = window.id();
-        if !shortcuts.is_empty() {
+        {
             // The window hears every key first, whichever widget has the focus (GTK's own handler, which hands the key
             // to the focused widget, runs after this one), so a shortcut never reaches a view's page.
             use gtk::prelude::WidgetExt;
             let p = self.proxy.clone();
+            let shortcuts = shortcuts.clone();
             window.gtk_window().connect_key_press_event(move |_, e| {
                 use gtk::gdk::keys::constants as k;
+                let shortcuts = shortcuts.borrow();
+                if shortcuts.is_empty() {
+                    return gtk::glib::Propagation::Proceed;
+                }
                 let state = e.state() & gtk::accelerator_get_default_mod_mask();
                 // Shift+Tab arrives as ISO_Left_Tab; a letter with Shift as its capital.
                 let kv = if e.keyval() == k::ISO_Left_Tab { k::Tab } else { e.keyval().to_lower() };
@@ -670,7 +669,7 @@ impl App {
         if cfg.third_party_cookies {
             allow_third_party_cookies(&webview);
         }
-        self.windows.insert(id, Win { window, webview, label: label.clone(), desktop, browser, key, waiting: true, focus_when_shown: false, layer: layer.to_string(), views });
+        self.windows.insert(id, Win { window, webview, label: label.clone(), desktop, browser, key, waiting: true, shortcuts, focus_when_shown: false, layer: layer.to_string(), views });
         Ok(label)
     }
 
@@ -916,6 +915,14 @@ impl App {
                     page.set_size_request(-1, h.round().max(1.0) as i32);
                     page.set_visible(h >= 1.0);
                 }
+                Value::Null
+            }
+            // The key combinations a window's page hears about from now on (`window.shortcut`), replacing the list it
+            // was opened with: [] = none. For a window the launcher opened (the app's first).
+            "window.setShortcuts" => {
+                let list = parse_shortcuts(args.get("shortcuts"))?;
+                let w = self.target(args, from)?;
+                *w.shortcuts.borrow_mut() = list;
                 Value::Null
             }
             // A view: a web page of any site under the bar, hidden until shown ({show: false} = a background tab).
@@ -1205,6 +1212,24 @@ fn view_url(url: &str) -> bool {
 
 // region Views
 
+/// A window's shortcuts (name, key, modifiers), shared with its key-press handler so `window.setShortcuts` can replace them.
+type Shortcuts = std::rc::Rc<std::cell::RefCell<Vec<(String, u32, gtk::gdk::ModifierType)>>>;
+
+/// Key combinations a page wants told about (`window.shortcut`) whichever part of the window has the keyboard, a view
+/// (another site's page) included: ["ctrl+t", "ctrl+shift+tab", "alt+left", "f5"].
+fn parse_shortcuts(list: Option<&Value>) -> Result<Vec<(String, u32, gtk::gdk::ModifierType)>> {
+    let mut shortcuts = Vec::new();
+    for sc in list.and_then(Value::as_array).into_iter().flatten() {
+        let name = sc.as_str().ok_or_else(|| anyhow!("a shortcut is a string like \"ctrl+t\""))?;
+        let (key, mods) = accelerator(name).map(|a| gtk::accelerator_parse(&a)).unwrap_or((0, gtk::gdk::ModifierType::empty()));
+        if key == 0 {
+            bail!("\"{name}\" isn't a shortcut (like \"ctrl+t\", \"ctrl+shift+tab\", \"alt+left\" or \"f5\")");
+        }
+        shortcuts.push((name.to_string(), key, mods));
+    }
+    Ok(shortcuts)
+}
+
 /// Makes a window's page its bar (`h` pixels at the top of `vbox`) and adds the stack its views go in, named after
 /// the window's label (how `tell` finds the window again).
 fn give_bar(vbox: &gtk::Box, page: &webkit2gtk::WebView, label: &str, h: f64) -> gtk::Stack {
@@ -1382,7 +1407,7 @@ fn wire_view(proxy: &EventLoopProxy<UserEvent>, dev: bool, view: &webkit2gtk::We
             let stack = stack_of(v)?;
             let url = action.request().and_then(|r| r.uri()).map(|u| u.to_string()).unwrap_or_default();
             let new = new_view(&p, dev, &stack, None, Some(v));
-            tell(&p, v, "view.newWindow", json!({"view": i, "url": url, "new": new.widget_name().to_string()}));
+            tell(&p, v, "view.newWindow", json!({"view": i, "url": url, "new": new.widget_name().to_string(), "kind": "popup"}));
             Some(new.upcast::<gtk::Widget>())
         });
     }
@@ -1405,7 +1430,7 @@ fn wire_view(proxy: &EventLoopProxy<UserEvent>, dev: bool, view: &webkit2gtk::We
             d.ignore();
             let new = new_view(&p, dev, &stack, v.context().as_ref(), None);
             new.load_uri(&url);
-            tell(&p, v, "view.newWindow", json!({"view": i, "url": url, "new": new.widget_name().to_string()}));
+            tell(&p, v, "view.newWindow", json!({"view": i, "url": url, "new": new.widget_name().to_string(), "kind": "link"}));
             true
         });
     }

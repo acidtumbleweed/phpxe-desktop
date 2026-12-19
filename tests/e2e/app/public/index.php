@@ -152,10 +152,12 @@ if ($path === '/second') {
     await phpxe.window.open('/tabs', {label: 'plain', width: 500, height: 400});
     const refused = await phpxe.view.open(elsewhere, {label: 'plain'}).then(() => 'opened', (e) => e.message);
     await phpxe.window.setBar(36, {label: 'plain'});
+    await phpxe.window.setShortcuts(['ctrl+t', 'f5'], {label: 'plain'});
+    const badKeys = await phpxe.window.setShortcuts(['ctrl+'], {label: 'plain'}).then(() => 'took it', (e) => e.message);
     const v = await phpxe.view.open('about:blank', {label: 'plain'});
     const n = (await phpxe.view.list({label: 'plain'})).length;
     await phpxe.window.close({label: 'plain'});
-    return {refused: refused.startsWith('the window "plain" has no bar'), opened: typeof v === 'string', n};
+    return {refused: refused.startsWith('the window "plain" has no bar'), opened: typeof v === 'string', n, badKeys};
   });
   await t('elsewhereRefused', () => phpxe.window.open(elsewhere, {label: 'nope'}));
   await t('browserFileRefused', () => phpxe.window.open('file:///etc/passwd', {label: 'nope', browser: true}));

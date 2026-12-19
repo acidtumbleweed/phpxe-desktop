@@ -580,7 +580,7 @@ phpxe.on('view.loading', ({view, loading, progress}) => …);
 phpxe.on('view.icon', ({view, icon}) => …);           // the page's icon (an address), when it has one
 phpxe.on('view.fullscreen', ({view, on}) => …);       // a video gone full screen: the bar is hidden meanwhile
 phpxe.on('view.closed', ({view}) => …);               // the page closed itself (window.close())
-phpxe.on('view.newWindow', ({view, url, new: n}) => …);  // see below
+phpxe.on('view.newWindow', ({view, url, new: n, kind}) => …);  // see below
 ```
 
 A view's page gets no `window.phpxe` (it's another site) and keeps its own right-click menu; its downloads go to
@@ -590,14 +590,16 @@ options, else the caller's); `view.list` without a `label` lists every window's.
 
 **New windows.** When a page asks for a window (`window.open`, `target="_blank"`, a middle or Ctrl click on a link),
 the launcher makes a view for it, hidden, and tells the bar page `view.newWindow` with the view that asked (`view`),
-the address (`url`) and the new view (`new`). The page decides: `view.show(new)` makes it a tab here,
+the address (`url`), the new view (`new`) and how it was asked for (`kind`: `popup` = the page's own `window.open` or
+`target="_blank"`, `link` = a middle or Ctrl click, which a browser would open in the background). The page decides: `view.show(new)` makes it a tab here,
 `view.move(new, label)` puts it in another window (one it opened with a bar first), `view.close(new)` drops it (and
 opens the address some other way, say in another app). A view opened by a page through `window.open` is related to
 it, so a sign-in pop-up still reaches the page that opened it (`window.opener`, `postMessage`) and can close itself.
 
 **Shortcuts.** A window opened with `shortcuts: ['ctrl+t', 'ctrl+w', 'ctrl+tab', 'ctrl+shift+tab', 'ctrl+l',
 'alt+left', 'f5']` hears those key combinations wherever the keyboard is in the window, a view's page included, as
-`window.shortcut` (`{key: 'ctrl+t'}`), and the page never gets them. Modifiers `ctrl`, `shift`, `alt`, `super`; keys
+`window.shortcut` (`{key: 'ctrl+t'}`), and the page never gets them; `window.setShortcuts([...])` replaces the list
+(the way a window the launcher opened, the app's first, gets its shortcuts, after `setBar`). Modifiers `ctrl`, `shift`, `alt`, `super`; keys
 are letters, digits, `f1`–`f24`, `tab`, `left`/`right`/`up`/`down`, `enter`, `escape`, `space`, `backspace`,
 `delete`, `home`/`end`, `pageup`/`pagedown`, `plus`/`minus`/`equal`, and a few punctuation names.
 

@@ -37,7 +37,7 @@ $want = [
     'js.viewGone' => 'ERROR there\'s no view "view-999"',
     'js.badShortcut' => 'ERROR "ctrl+" isn\'t a shortcut (like "ctrl+t", "ctrl+shift+tab", "alt+left" or "f5")',
     'js.badBar' => 'ERROR bar is the bar\'s height in pixels',
-    'js.setBarPlain' => ['refused' => true, 'opened' => true, 'n' => 1],
+    'js.setBarPlain' => ['refused' => true, 'opened' => true, 'n' => 1, 'badKeys' => '"ctrl+" isn\'t a shortcut (like "ctrl+t", "ctrl+shift+tab", "alt+left" or "f5")'],
     'js.elsewhereRefused' => fn ($v) => is_string($v) && str_starts_with($v, 'ERROR a window shows the app\'s own pages'),
     'js.browserFileRefused' => fn ($v) => is_string($v) && str_starts_with($v, 'ERROR a window shows the app\'s own pages'),
     'php.isDesktop' => true,
