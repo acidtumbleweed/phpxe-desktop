@@ -911,9 +911,12 @@ impl App {
                     }
                     let vbox = gtk::prelude::WidgetExt::parent(&page).and_then(|p| gtk::prelude::Cast::downcast::<gtk::Box>(p).ok()).ok_or_else(|| anyhow!("the window's page isn't in a box"))?;
                     w.views = Some(give_bar(&vbox, &page, &w.label, h));
+                } else if h < 1.0 {
+                    page.set_visible(false);
                 } else {
-                    page.set_size_request(-1, h.round().max(1.0) as i32);
-                    page.set_visible(h >= 1.0);
+                    page.set_visible(true);
+                    let stack = w.views.clone().ok_or_else(|| anyhow!("there's no window"))?;
+                    fit_bar(&page, &stack, h.round() as i32);
                 }
                 Value::Null
             }
@@ -1235,7 +1238,6 @@ fn parse_shortcuts(list: Option<&Value>) -> Result<Vec<(String, u32, gtk::gdk::M
 fn give_bar(vbox: &gtk::Box, page: &webkit2gtk::WebView, label: &str, h: f64) -> gtk::Stack {
     use gtk::prelude::{BoxExt, WidgetExt};
     vbox.set_child_packing(page, false, true, 0, gtk::PackType::Start);
-    page.set_size_request(-1, h.round() as i32);
     page.set_visible(true);
     let stack = gtk::Stack::new();
     stack.set_widget_name(label);
@@ -1243,7 +1245,43 @@ fn give_bar(vbox: &gtk::Box, page: &webkit2gtk::WebView, label: &str, h: f64) ->
     stack.set_vexpand(true);
     vbox.pack_start(&stack, true, true, 0);
     stack.show();
+    fit_bar(page, &stack, h.round() as i32);
     stack
+}
+
+/// Makes the bar page `h` pixels tall and leaves the stack the rest. WebKit's view reports the height it has as its
+/// natural height, so once a page has filled the window (`window.setBar` on an app's first window, a bar growing and
+/// shrinking) the box would go on giving it the room and the stack 1 px: for one layout the stack asks for the rest,
+/// which allocates the page `h`, and from then on `h` is the page's natural height and the box keeps it there.
+fn fit_bar(page: &webkit2gtk::WebView, stack: &gtk::Stack, h: i32) {
+    use gtk::glib::prelude::{Cast, ObjectExt};
+    use gtk::prelude::{ContainerExt, WidgetExt};
+    page.set_size_request(-1, h);
+    let Some(vbox) = stack.parent().and_then(|p| p.downcast::<gtk::Box>().ok()) else {
+        return;
+    };
+    let (page_w, stack_w): (&gtk::Widget, &gtk::Widget) = (page.upcast_ref(), stack.upcast_ref());
+    let mut room = vbox.allocated_height();
+    for c in vbox.children() {
+        if &c != page_w && &c != stack_w && c.is_visible() {
+            room -= c.allocated_height();
+        }
+    }
+    if room <= h + 1 {
+        return; // not laid out yet (a window opened with a bar), or no room anyway
+    }
+    stack.set_size_request(-1, room - h);
+    let once: std::rc::Rc<std::cell::RefCell<Option<gtk::glib::SignalHandlerId>>> = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let (o, page) = (once.clone(), page.clone());
+    let id = stack.connect_size_allocate(move |s, _| {
+        if let Some(id) = o.borrow_mut().take() {
+            s.disconnect(id);
+            // The page is `h` now: asked again (GTK remembers the last answer), its natural height says so too.
+            page.queue_resize();
+            s.set_size_request(-1, -1);
+        }
+    });
+    *once.borrow_mut() = Some(id);
 }
 
 /// Views are numbered across the app ("view-1", "view-2", …); the number is the view's widget name.

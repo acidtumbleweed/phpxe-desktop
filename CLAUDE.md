@@ -75,7 +75,10 @@ webview: WebKitGTK 4.1 on Linux) + PHP's built-in server + a PHP library (php/sr
   plain `webkit2gtk::WebView`s in it (widget name = "view-N", `NEXT_VIEW`; made by `new_view` in the shared WebKit
   context `App.webkit`, taken from the first window's page since wry keeps its context private; no bridge, devtools only
   in dev). Commands `view.open/show/close/load/back/forward/reload/stop/zoom/move/list/devtools`, `window.setBar` (which also gives
-  a plain window a bar and stack through `give_bar`: an app's first window); events
+  a plain window a bar and stack through `give_bar`: an app's first window). The page is sized by `fit_bar`: WebKit's
+  view reports the height it has as its natural height, so once a page has filled the window (setBar on a first window,
+  a bar growing for a menu and shrinking back) a box would keep giving it everything; `fit_bar` makes the stack ask for
+  the rest for one layout, then `queue_resize`s the page so GTK asks it again. Events
   to the bar page through `UserEvent::View {label}` (`tell` finds the window from the view's stack name, so `view.move`
   needs no bookkeeping): `view.title/url/loading/icon/fullscreen/closed/newWindow`. `create` (window.open/_blank) makes a
   **related** view (`related_view`: the pop-up keeps its opener) and a middle/Ctrl click (`decide-policy`) a fresh one,
