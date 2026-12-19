@@ -70,15 +70,16 @@ webview: WebKitGTK 4.1 on Linux) + PHP's built-in server + a PHP library (php/sr
   (`Desktop::Profile/ProfileDir`), `app.info` `profile`/`profileDir`/`class`, the notify hint names `<class>.desktop` when the
   app wrote one. The app's own file is `PHPXE_APP_FILE` (`Desktop::AppFile`, `app.info` `file`; none in `run`), so it
   can start itself with a profile. xe-web runs one per wrapped site.
-- **Views** (tabs; `app.rs` region Views): `window.open(url, {bar: h})` packs the app's page as a bar (`set_child_packing`
-  expand false + `set_size_request`) over a `gtk::Stack` (`Win.views`, widget name = the window's label), and views are
+- **Views** (tabs; `app.rs` region Views): `window.open(url, {bar: h})` packs the app's page as a bar over a `gtk::Stack` (`Win.views`, widget name = the window's label), and views are
   plain `webkit2gtk::WebView`s in it (widget name = "view-N", `NEXT_VIEW`; made by `new_view` in the shared WebKit
   context `App.webkit`, taken from the first window's page since wry keeps its context private; no bridge, devtools only
   in dev). Commands `view.open/show/close/load/back/forward/reload/stop/zoom/move/list/devtools`, `window.setBar` (which also gives
-  a plain window a bar and stack through `give_bar`: an app's first window). The page is sized by `fit_bar`: WebKit's
-  view reports the height it has as its natural height, so once a page has filled the window (setBar on a first window,
-  a bar growing for a menu and shrinking back) a box would keep giving it everything; `fit_bar` makes the stack ask for
-  the rest for one layout, then `queue_resize`s the page so GTK asks it again. Events
+  a plain window a bar and stack through `give_bar`: an app's first window). **The bar is a `gtk::ScrolledWindow`**
+  (policy external, widget name "bar", `bar_of`) holding the page, with the bar's height as its size request: WebKit's
+  view reports the height it has as its natural height, and a box gives a child its natural height whenever there's
+  room, so a bare page that once filled the window (an app's first window, any window once maximised) took the room
+  back from the views; the scrolled window ignores its child's natural size. `window.setBar` sizes or hides (0) that
+  wrapper; a page's own full screen hides it and shows it again only if it was shown (name "bar-fullscreen" meanwhile). Events
   to the bar page through `UserEvent::View {label}` (`tell` finds the window from the view's stack name, so `view.move`
   needs no bookkeeping): `view.title/url/loading/icon/fullscreen/closed/newWindow`. `create` (window.open/_blank) makes a
   **related** view (`related_view`: the pop-up keeps its opener) and a middle/Ctrl click (`decide-policy`) a fresh one,

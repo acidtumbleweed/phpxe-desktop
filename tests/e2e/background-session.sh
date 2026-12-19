@@ -104,8 +104,9 @@ export PHPXE_TRAY_WAIT=2
 "$app" --background &
 pid=$!
 wait_for 15 test -f "$advert" || no "no advert"
-wait_for 10 sh -c "api() { :; }; true"
-sleep 2
+# The window opens once the tray wait (2 s) is over, on the loop's next tick (up to 500 ms later): wait for it
+# rather than a fixed time (each api call here takes a few hundred ms itself).
+for _ in $(seq 30); do [ "$(api /api/state | field windows)" = '["main"]' ] && break; sleep 0.1; done
 [ "$(api /api/state | field windows)" = '["main"]' ] && ok "no tray: the window opens (minimised)" || no "no tray: $(api /api/state)"
 [ "$(api /api/state | field keepsRunning)" = "false" ] && ok "no tray: closing isn't hiding" || no "keepsRunning without a tray"
 [ "$(api /api/autostart-off | field autostart)" = "false" ] && ok "app.autostart off" || no "app.autostart off"
