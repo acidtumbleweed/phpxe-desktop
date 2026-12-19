@@ -78,6 +78,8 @@ struct App {
     m: Manifest,
     /// `app.keepRunning`: the app's own choice over its manifest's keepRunning.
     keep_override: Option<bool>,
+    /// Why the app is ending (said on stderr when it does).
+    leaving: Option<&'static str>,
     places: Places,
     server: Server,
     dev: bool,
@@ -138,6 +140,7 @@ pub fn run(config: Config) -> ! {
         notifications: std::collections::VecDeque::new(),
         tray: None,
         keep_override: None,
+        leaving: None,
     };
     let control = config.control;
     let background = config.background;
@@ -228,10 +231,17 @@ pub fn run(config: Config) -> ! {
                 }
             }
         }
-        if started && app.windows.is_empty() && tray_wait.is_none() && !(app.keeps_running() && app.has_tray()) {
+        // The last window closed: the end, unless the app keeps running in the tray. A panel that showed the icon
+        // earlier in this run but doesn't now still counts: its watcher comes and goes (the lock screen on GNOME
+        // unloads the AppIndicator extension, a shell or panel restart), the icon registers again when it's back,
+        // and a second start shows the app meanwhile. Leaving with the watcher made xe-agent and xe-cron "just
+        // disappear". A tray no panel ever showed (a desktop without one) is no place to live: the app ends.
+        if started && app.windows.is_empty() && tray_wait.is_none() && !(app.keeps_running() && app.tray_seen()) {
+            app.leaving.get_or_insert("its last window closed");
             *flow = ControlFlow::Exit;
         }
         if let ControlFlow::Exit = *flow {
+            eprintln!("{} is stopping: {}", app.m.name, app.leaving.unwrap_or("asked to"));
             app.windows.clear();
             app.tray = None;
             app.server.stop();
@@ -350,7 +360,10 @@ impl App {
                 }
             }
             UserEvent::Tray(what) => match what.as_str() {
-                "quit" => *flow = ControlFlow::Exit,
+                "quit" => {
+                    self.leaving = Some("Quit in the tray menu");
+                    *flow = ControlFlow::Exit;
+                }
                 _ => {
                     if let Err(e) = self.show(target) {
                         eprintln!("can't open the window: {e:#}");
@@ -368,6 +381,12 @@ impl App {
     /// A tray icon a panel shows right now (not just one waiting for a panel).
     fn has_tray(&self) -> bool {
         self.tray.as_ref().is_some_and(|t| t.shown())
+    }
+
+    /// A tray icon a panel has shown in this run: where the app lives on without windows, even while the panel's
+    /// watcher is away.
+    fn tray_seen(&self) -> bool {
+        self.tray.as_ref().is_some_and(|t| t.seen())
     }
 
     /// Brings the app forward: its main window (or any), else a new main window on the start page.
@@ -619,6 +638,7 @@ impl App {
                 json!(true)
             }
             "app.quit" => {
+                self.leaving = Some("the app asked to (app.quit)");
                 *flow = ControlFlow::Exit;
                 Value::Null
             }

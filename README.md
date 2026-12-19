@@ -410,7 +410,10 @@ An app that has to keep running (a local server other apps use, a sync, a watche
 - **Tray**: an icon (the app's own) in the system tray with *Open* and *Quit*; clicking it opens the window. Closing the
   last window leaves the app running there. It's a StatusNotifierItem, which KDE, most other desktops and GNOME with
   the AppIndicator extension show. Where nothing shows tray icons, the window opens as usual and closing it minimises
-  it instead (`keepRunning`), so the app still keeps running. `PHPXE_NO_TRAY=1` turns the tray off.
+  it instead (`keepRunning`), so the app still keeps running. The panel's watcher can go away while the app runs
+  (GNOME unloads the AppIndicator extension on the lock screen; a shell or panel restart): the app stays on, the icon
+  comes back with the watcher, and starting the app again shows its window meanwhile. Needs phpxe-desktop 0.5.25 or
+  newer; before that the app ended with the watcher. `PHPXE_NO_TRAY=1` turns the tray off.
 - **Autostart**: installing writes `~/.config/autostart/<id>.desktop`, which starts the app at login with
   `--background` (no window where there's a tray, else a minimised one). The panel often starts after the apps at login:
   the icon appears whenever it does, and the app waits up to 30 seconds for it before opening its window minimised.

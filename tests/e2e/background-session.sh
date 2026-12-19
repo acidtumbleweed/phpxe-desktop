@@ -65,6 +65,16 @@ wait_for 10 sh -c "curl -s -H 'X-Phpxe-Secret: $(php -r 'echo json_decode(file_g
 api /api/close >/dev/null
 sleep 1
 kill -0 $pid 2>/dev/null && [ "$(api /api/state | field windows)" = "[]" ] && ok "no windows: still running in the tray" || no "it stopped with its window"
+# The panel's watcher goes away (GNOME's lock screen unloads the AppIndicator extension, a shell restart): the app
+# stays, and the icon registers again when a watcher is back.
+rm -f "$work/host.json"
+kill $host 2>/dev/null; wait $host 2>/dev/null
+sleep 2
+kill -0 $pid 2>/dev/null && ok "the tray host gone: still running" || no "it stopped when the tray host went away"
+[ "$(api /api/state | field tray)" = "false" ] && ok "app.info: no tray while the host is gone" || no "app.info tray with no host: $(api /api/state)"
+"$here/tray-host.py" "$work" &
+host=$!
+wait_for 10 test -f "$work/host.json" && ok "the tray host back: the icon registers again" || no "no icon after the host came back"
 "$app" &
 wait_for 10 sh -c "curl -s -H 'X-Phpxe-Secret: $(php -r 'echo json_decode(file_get_contents($argv[1]), true)["secret"];' "$advert")' $url/api/state | grep -q '\"main\"'" \
     && ok "a second start shows the window" || no "a second start: $(api /api/state)"
