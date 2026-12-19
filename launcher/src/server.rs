@@ -21,6 +21,10 @@ pub struct Options {
     pub control: PathBuf,
     /// The arguments the app was started with.
     pub args: Vec<String>,
+    /// `--phpxe-profile`: a separate instance of the app (its own port and storage).
+    pub profile: Option<String>,
+    /// The app's own file (the one with the payload), so the app can start another copy of itself; none in `run`.
+    pub file: Option<PathBuf>,
 }
 
 pub struct Server {
@@ -178,6 +182,9 @@ pub fn environment(m: &Manifest, places: &Places, token: &str, opts: &Options) -
         ("PHPXE_ARGS".into(), serde_json::to_string(&opts.args).unwrap_or_else(|_| "[]".into())),
         ("PHPXE_DOCROOT".into(), join(&places.code, &m.docroot)),
         ("PHPXE_ENTRY".into(), join(&places.code, &m.entry)),
+        ("PHPXE_PROFILE".into(), opts.profile.clone().unwrap_or_default()),
+        ("PHPXE_PROFILE_DIR".into(), opts.profile.as_deref().map(|p| places.profile_dir(p).to_string_lossy().into_owned()).unwrap_or_default()),
+        ("PHPXE_APP_FILE".into(), opts.file.as_deref().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default()),
     ];
     let mounts: serde_json::Map<String, serde_json::Value> =
         m.mounts.iter().map(|(k, v)| (k.clone(), serde_json::Value::String(places.expand(v)))).collect();
@@ -211,6 +218,10 @@ pub fn folders(m: &Manifest, places: &Places) -> Result<()> {
 
 pub fn start(php: &Php, m: &Manifest, places: &Places, opts: &Options) -> Result<Server> {
     folders(m, places)?;
+    if let Some(p) = &opts.profile {
+        let dir = places.profile_dir(p);
+        fs::create_dir_all(&dir).with_context(|| format!("can't create {}", dir.display()))?;
+    }
     let (router, lib) = support_files(places)?;
     if places.code == places.app && !places.app.join(&m.entry).is_file() {
         bail!("the app's entry {} doesn't exist", m.entry);
@@ -221,7 +232,7 @@ pub fn start(php: &Php, m: &Manifest, places: &Places, opts: &Options) -> Result
     let mut last = String::new();
     // The same port every run when it's free, so the window's storage (localStorage, IndexedDB) belongs to one
     // address and stays; another one when something else has it.
-    let preferred = m.php.port.unwrap_or_else(|| stable_port(&m.id, opts.dev));
+    let preferred = m.php.port.unwrap_or_else(|| stable_port(&m.id, opts.dev, opts.profile.as_deref()));
     for attempt in 0..4 {
         let port = if attempt == 0 && port_free(preferred) { preferred } else { free_port()? };
         let mut c = php.command();
@@ -293,9 +304,10 @@ fn wait_ready(s: &mut Server) -> Result<()> {
 }
 
 /// 20000–49999, from the app's id (and another one while developing).
-fn stable_port(id: &str, dev: bool) -> u16 {
+fn stable_port(id: &str, dev: bool, profile: Option<&str>) -> u16 {
     let mut h: u32 = 2166136261;
-    for b in id.bytes().chain(if dev { b"#dev".to_vec() } else { vec![] }) {
+    let tail = format!("{}{}", if dev { "#dev" } else { "" }, profile.map(|p| format!("@{p}")).unwrap_or_default());
+    for b in id.bytes().chain(tail.bytes()) {
         h = (h ^ b as u32).wrapping_mul(16777619);
     }
     20000 + (h % 30000) as u16

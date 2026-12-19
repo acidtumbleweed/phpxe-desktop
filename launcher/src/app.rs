@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 use tao::dpi::{LogicalPosition, LogicalSize};
@@ -37,6 +38,10 @@ pub enum UserEvent {
     Reload,
     /// The tray icon: "open" (a click or Open) or "quit".
     Tray(String),
+    /// Something happened in a view (a tab) of the window labelled `label`: its bar page hears it as the event `name`.
+    View { label: String, name: &'static str, data: Value },
+    /// A key combination the window asked for (`shortcuts`) was pressed.
+    Shortcut { window: WindowId, key: String },
 }
 
 pub struct Config {
@@ -50,6 +55,10 @@ pub struct Config {
     pub control_listener: UnixListener,
     /// Started at login: no window until asked (where there's a tray).
     pub background: bool,
+    /// `--phpxe-profile=<name>`: a separate instance (its own WM class, web storage and icon).
+    pub profile: Option<String>,
+    /// The app's own file (none in `run`): `app.info` `file`.
+    pub file: Option<PathBuf>,
     /// Called with the event loop's proxy before it starts (watchers).
     pub on_start: Option<Box<dyn FnOnce(EventLoopProxy<UserEvent>)>>,
 }
@@ -72,10 +81,19 @@ struct Win {
     focus_when_shown: bool,
     /// normal | below | above, asked again when it's first shown.
     layer: String,
+    /// `window.open` with `bar`: the app's page is a bar at the top and this stack of views (tabs: web pages of any
+    /// site, `view.*`) fills the rest. The stack is named after the window, so a view finds its window by it.
+    views: Option<gtk::Stack>,
 }
 
 struct App {
     m: Manifest,
+    /// The profile this run is (`--phpxe-profile`), if any.
+    profile: Option<String>,
+    /// The app's own file (none in `run`).
+    file: Option<PathBuf>,
+    /// The WM class of the windows: the id, or `<id>.<profile>` (the profile's own menu entry's StartupWMClass).
+    class: String,
     /// `app.keepRunning`: the app's own choice over its manifest's keepRunning.
     keep_override: Option<bool>,
     /// Why the app is ending (said on stderr when it does).
@@ -86,6 +104,10 @@ struct App {
     origin: String,
     proxy: EventLoopProxy<UserEvent>,
     context: WebContext,
+    /// WebKit's own context behind `context` (wry keeps it to itself): taken from the first window's page, for views.
+    webkit: Option<webkit2gtk::WebContext>,
+    /// Where WebKit keeps the pages' icons (views report them as `view.icon`; WebKit only keeps them with a database).
+    favicons: PathBuf,
     windows: HashMap<WindowId, Win>,
     opened: u32,
     icon: Option<(Vec<u8>, u32, u32)>,
@@ -101,14 +123,19 @@ struct App {
 pub fn run(config: Config) -> ! {
     let mut builder = EventLoopBuilder::<UserEvent>::with_user_event();
     // Docks and window lists match windows to the installed menu entry (StartupWMClass = the id) by WM_CLASS on X11
-    // and the app id on Wayland, both taken from the program name, which is the file's name unless set.
-    gtk::glib::set_prgname(Some(config.manifest.id.as_str()));
+    // and the app id on Wayland, both taken from the program name, which is the file's name unless set. A profile
+    // is its own entry (`<id>.<profile>`): a web site wrapped as an app gets its own icon in the dock.
+    let class = match &config.profile {
+        Some(p) => format!("{}.{p}", config.manifest.id),
+        None => config.manifest.id.clone(),
+    };
+    gtk::glib::set_prgname(Some(class.as_str()));
     // A GTK application id is also a D-Bus name: a second process with the same one only forwards "activate" to the
     // first and exits. That is single-instance by GTK, and only right for the installed copy of a single-instance app
     // (which phpxe-desktop already hands over through its control socket). A dev run (`phpxe-desktop run`) must
     // start beside the installed copy that may be running (xe-developer running its own clone), and a
-    // multi-instance app must open again.
-    if !config.dev && config.manifest.single_instance {
+    // multi-instance app must open again. A profile run is single-instance by its own control socket alone.
+    if !config.dev && config.manifest.single_instance && config.profile.is_none() {
         builder.with_app_id(config.manifest.id.clone());
     }
     // An app that places its own windows (desktop widgets) prefers X11 (XWayland on a Wayland desktop): Wayland lets no
@@ -118,16 +145,32 @@ pub fn run(config: Config) -> ! {
     }
     let event_loop = builder.build();
     // (gdk needs GTK started, which building the event loop does; no window exists yet.)
-    gtk::gdk::set_program_class(&config.manifest.id);
+    gtk::gdk::set_program_class(&class);
     let proxy = event_loop.create_proxy();
     control_thread(config.control_listener, config.server.token.clone(), proxy.clone());
     if let Some(f) = config.on_start {
         f(proxy.clone());
     }
-    let icon = config.manifest.window.icon.as_ref().and_then(|i| load_png(&config.places.app.join(i)));
+    // A profile's window icon is its own (icon.png in its folder, put there by the app) when it has one.
+    let icon = config
+        .profile
+        .as_ref()
+        .and_then(|p| load_png(&config.places.profile_dir(p).join("icon.png")))
+        .or_else(|| config.manifest.window.icon.as_ref().and_then(|i| load_png(&config.places.app.join(i))));
+    // Everything the pages keep (cookies, storage, caches) lives in one folder: the app's cache, or the profile's own
+    // folder in its data, so a wrapped site's data goes with the site and can be measured or removed on its own.
+    let store = match &config.profile {
+        Some(p) => config.places.profile_dir(p).join("webview"),
+        None => config.places.cache.join("webview"),
+    };
     let mut app = App {
         origin: config.server.origin(),
-        context: WebContext::new(Some(config.places.cache.join("webview"))),
+        context: WebContext::new(Some(store.clone())),
+        webkit: None,
+        favicons: store.join("favicons"),
+        profile: config.profile,
+        file: config.file,
+        class,
         m: config.manifest,
         places: config.places,
         server: config.server,
@@ -370,6 +413,16 @@ impl App {
                     }
                 }
             },
+            UserEvent::View { label, name, data } => {
+                if let Some(w) = self.windows.values().find(|w| w.label == label) {
+                    let _ = w.webview.evaluate_script(&format!("window.__phpxe_event && window.__phpxe_event({}, {})", json!(name), data));
+                }
+            }
+            UserEvent::Shortcut { window, key } => {
+                if let Some(w) = self.windows.get(&window) {
+                    let _ = w.webview.evaluate_script(&format!("window.__phpxe_event && window.__phpxe_event('window.shortcut', {})", json!({"key": key})));
+                }
+            }
         }
     }
 
@@ -462,6 +515,22 @@ impl App {
         }
         let transparent = flag("transparent", desktop);
         let skip_taskbar = flag("skipTaskbar", desktop);
+        // Key combinations the page wants told about (`window.shortcut`) whichever part of the window has the keyboard,
+        // a view (another site's page) included: "ctrl+t", "ctrl+shift+tab", "alt+left", "f5".
+        let mut shortcuts: Vec<(String, u32, gtk::gdk::ModifierType)> = Vec::new();
+        for sc in opts.get("shortcuts").and_then(Value::as_array).into_iter().flatten() {
+            let name = sc.as_str().ok_or_else(|| anyhow!("a shortcut is a string like \"ctrl+t\""))?;
+            let (key, mods) = accelerator(name).map(|a| gtk::accelerator_parse(&a)).unwrap_or((0, gtk::gdk::ModifierType::empty()));
+            if key == 0 {
+                bail!("\"{name}\" isn't a shortcut (like \"ctrl+t\", \"ctrl+shift+tab\", \"alt+left\" or \"f5\")");
+            }
+            shortcuts.push((name.to_string(), key, mods));
+        }
+        // A bar: the page takes `bar` pixels at the top and views (`view.open`) fill the rest.
+        let bar = match opts.get("bar") {
+            None => None,
+            Some(v) => Some(v.as_f64().filter(|h| (1.0..=4000.0).contains(h)).ok_or_else(|| anyhow!("bar is the bar's height in pixels"))?),
+        };
         // Hidden until its page has committed (`UserEvent::Ready`): a WebKit view drawn before its web process is up
         // holds the whole UI thread for up to half a second, every window, waiting for a first frame.
         let mut wb = WindowBuilder::new()
@@ -495,6 +564,25 @@ impl App {
             gtk::prelude::GtkWindowExt::set_skip_pager_hint(window.gtk_window(), true);
         }
         let id = window.id();
+        if !shortcuts.is_empty() {
+            // The window hears every key first, whichever widget has the focus (GTK's own handler, which hands the key
+            // to the focused widget, runs after this one), so a shortcut never reaches a view's page.
+            use gtk::prelude::WidgetExt;
+            let p = self.proxy.clone();
+            window.gtk_window().connect_key_press_event(move |_, e| {
+                use gtk::gdk::keys::constants as k;
+                let state = e.state() & gtk::accelerator_get_default_mod_mask();
+                // Shift+Tab arrives as ISO_Left_Tab; a letter with Shift as its capital.
+                let kv = if e.keyval() == k::ISO_Left_Tab { k::Tab } else { e.keyval().to_lower() };
+                match shortcuts.iter().find(|(_, key, mods)| *kv == *key && state == *mods) {
+                    Some((name, _, _)) => {
+                        let _ = p.send_event(UserEvent::Shortcut { window: id, key: name.clone() });
+                        gtk::glib::Propagation::Stop
+                    }
+                    None => gtk::glib::Propagation::Proceed,
+                }
+            });
+        }
 
         let key = crate::server::token();
         let bridge = BRIDGE
@@ -532,7 +620,22 @@ impl App {
             });
         let vbox = window.default_vbox().ok_or_else(|| anyhow!("the window has no room for a page"))?;
         let webview = builder.build_gtk(vbox).context("the page")?;
-        watch_page(&webview);
+        {
+            use webkit2gtk::{WebContextExt, WebViewExt};
+            use wry::WebViewExtUnix;
+            watch_page(&webview.webview());
+            if self.webkit.is_none() {
+                let ctx = webview.webview().context();
+                if let Some(c) = &ctx {
+                    c.set_favicon_database_directory(Some(&self.favicons.to_string_lossy()));
+                }
+                self.webkit = ctx;
+            }
+        }
+        let views = bar.map(|h| {
+            use wry::WebViewExtUnix;
+            give_bar(&vbox, &webview.webview(), &label, h)
+        });
         {
             use webkit2gtk::{LoadEvent, WebViewExt};
             use wry::WebViewExtUnix;
@@ -567,8 +670,37 @@ impl App {
         if cfg.third_party_cookies {
             allow_third_party_cookies(&webview);
         }
-        self.windows.insert(id, Win { window, webview, label: label.clone(), desktop, browser, key, waiting: true, focus_when_shown: false, layer: layer.to_string() });
+        self.windows.insert(id, Win { window, webview, label: label.clone(), desktop, browser, key, waiting: true, focus_when_shown: false, layer: layer.to_string(), views });
         Ok(label)
+    }
+
+    /// A view (`args.view`): the window it's in (its label), its stack and the view.
+    fn view(&self, args: &Value) -> Result<(String, gtk::Stack, webkit2gtk::WebView)> {
+        use gtk::glib::prelude::Cast;
+        use gtk::prelude::{ContainerExt, WidgetExt};
+        let id = args.get("view").and_then(Value::as_str).ok_or_else(|| anyhow!("which view? (view)"))?;
+        for w in self.windows.values() {
+            if let Some(stack) = &w.views {
+                for c in stack.children() {
+                    if c.widget_name() == id {
+                        if let Ok(v) = c.downcast::<webkit2gtk::WebView>() {
+                            return Ok((w.label.clone(), stack.clone(), v));
+                        }
+                    }
+                }
+            }
+        }
+        bail!("there's no view \"{id}\"")
+    }
+
+    /// The window a view goes into (`args.label`, else the caller's): its label and stack; a window without a bar has
+    /// no room for views.
+    fn views_of(&self, args: &Value, from: Option<WindowId>) -> Result<(String, gtk::Stack)> {
+        let w = self.target(args, from)?;
+        match &w.views {
+            Some(s) => Ok((w.label.clone(), s.clone())),
+            None => bail!("the window \"{}\" has no bar: open it with {{bar: <height>}} to give it views", w.label),
+        }
     }
 
     /// The window a command is about: `args.label`, else the one that asked, else the main one (else any).
@@ -607,6 +739,8 @@ impl App {
                 "keepsRunning": self.keeps_running() && self.has_tray(),
                 "autostart": crate::autostart::enabled(&self.m),
                 "installed": crate::install::installed(&self.m).is_some(),
+                "profile": self.profile, "profileDir": self.profile.as_deref().map(|p| self.places.profile_dir(p)), "class": self.class,
+                "file": self.file,
             }),
             // Start at login: {on} switches it (needs the app installed); without, says whether it does.
             // Keep running in the tray when the last window closes, as the app decides now (a setting of its own);
@@ -679,7 +813,7 @@ impl App {
                 Value::Null
             }
             "window.list" => json!(
-                self.windows.values().map(|w| json!({"label": w.label, "title": w.window.title(), "url": w.webview.url().unwrap_or_default(), "desktop": w.desktop, "browser": w.browser})).collect::<Vec<_>>()
+                self.windows.values().map(|w| json!({"label": w.label, "title": w.window.title(), "url": w.webview.url().unwrap_or_default(), "desktop": w.desktop, "browser": w.browser, "views": w.views.as_ref().map(|s| gtk::prelude::ContainerExt::children(s).len()).unwrap_or(0)})).collect::<Vec<_>>()
             ),
             "window.setTitle" => {
                 self.target(args, from)?.window.set_title(&s("title").unwrap_or_default());
@@ -762,6 +896,139 @@ impl App {
                 self.target(args, from)?.webview.open_devtools();
                 Value::Null
             }
+            // The bar's height (a window opened with `bar`); 0 hides it (a page gone full screen on its own terms).
+            "window.setBar" => {
+                use gtk::prelude::WidgetExt;
+                use wry::WebViewExtUnix;
+                let h = args.get("height").and_then(Value::as_f64).filter(|h| (0.0..=4000.0).contains(h)).ok_or_else(|| anyhow!("height?"))?;
+                let id = self.target(args, from)?.window.id();
+                let w = self.windows.get_mut(&id).ok_or_else(|| anyhow!("there's no window"))?;
+                let page = w.webview.webview();
+                if w.views.is_none() {
+                    // A window opened without a bar (an app's first window) becomes one: its page shrinks to the
+                    // bar and a stack for views takes the rest.
+                    if h < 1.0 {
+                        bail!("the window \"{}\" has no bar", w.label);
+                    }
+                    let vbox = gtk::prelude::WidgetExt::parent(&page).and_then(|p| gtk::prelude::Cast::downcast::<gtk::Box>(p).ok()).ok_or_else(|| anyhow!("the window's page isn't in a box"))?;
+                    w.views = Some(give_bar(&vbox, &page, &w.label, h));
+                } else {
+                    page.set_size_request(-1, h.round().max(1.0) as i32);
+                    page.set_visible(h >= 1.0);
+                }
+                Value::Null
+            }
+            // A view: a web page of any site under the bar, hidden until shown ({show: false} = a background tab).
+            "view.open" => {
+                use gtk::prelude::{StackExt, WidgetExt};
+                use webkit2gtk::WebViewExt;
+                let url = s("url").ok_or_else(|| anyhow!("which page? (url)"))?;
+                if !view_url(&url) {
+                    bail!("a view shows a web page: \"{url}\" isn't an http(s) address");
+                }
+                let (_, stack) = self.views_of(args, from)?;
+                let context = self.webkit.as_ref().ok_or_else(|| anyhow!("no window has loaded yet"))?;
+                let view = new_view(&self.proxy, self.dev, &stack, Some(context), None);
+                view.load_uri(&url);
+                if args.get("show").and_then(Value::as_bool).unwrap_or(true) {
+                    stack.set_visible_child(&view);
+                    view.grab_focus();
+                }
+                json!(view.widget_name().to_string())
+            }
+            "view.show" => {
+                use gtk::prelude::{StackExt, WidgetExt};
+                let (_, stack, v) = self.view(args)?;
+                stack.set_visible_child(&v);
+                v.grab_focus();
+                Value::Null
+            }
+            "view.close" => {
+                let (_, _, v) = self.view(args)?;
+                drop_view(&v);
+                Value::Null
+            }
+            "view.load" => {
+                use webkit2gtk::WebViewExt;
+                let url = s("url").ok_or_else(|| anyhow!("which page? (url)"))?;
+                if !view_url(&url) {
+                    bail!("a view shows a web page: \"{url}\" isn't an http(s) address");
+                }
+                self.view(args)?.2.load_uri(&url);
+                Value::Null
+            }
+            "view.back" => {
+                webkit2gtk::WebViewExt::go_back(&self.view(args)?.2);
+                Value::Null
+            }
+            "view.forward" => {
+                webkit2gtk::WebViewExt::go_forward(&self.view(args)?.2);
+                Value::Null
+            }
+            "view.reload" => {
+                webkit2gtk::WebViewExt::reload(&self.view(args)?.2);
+                Value::Null
+            }
+            "view.stop" => {
+                webkit2gtk::WebViewExt::stop_loading(&self.view(args)?.2);
+                Value::Null
+            }
+            // The page's zoom (1 = as it is), kept while the view lives.
+            "view.zoom" => {
+                let z = args.get("zoom").and_then(Value::as_f64).filter(|z| (0.25..=5.0).contains(z)).ok_or_else(|| anyhow!("zoom is between 0.25 and 5"))?;
+                webkit2gtk::WebViewExt::set_zoom_level(&self.view(args)?.2, z);
+                Value::Null
+            }
+            // The view goes to another window with a bar (`label`), as a tab there, shown unless {show: false}: a
+            // page the bar decided belongs in a window of its own.
+            "view.move" => {
+                use gtk::prelude::{ContainerExt, StackExt, WidgetExt};
+                let (_, stack, v) = self.view(args)?;
+                let label = s("label").ok_or_else(|| anyhow!("to which window? (label)"))?;
+                let (_, to) = self.views_of(&json!({"label": label}), None)?;
+                if to != stack {
+                    let name = v.widget_name().to_string();
+                    stack.remove(&v);
+                    to.add_named(&v, &name);
+                    v.show();
+                }
+                if args.get("show").and_then(Value::as_bool).unwrap_or(true) {
+                    to.set_visible_child(&v);
+                }
+                Value::Null
+            }
+            // Every view of a window (`label`, else the caller's), or of every window without one: what a tab strip shows.
+            "view.list" => {
+                use gtk::glib::prelude::Cast;
+                use gtk::prelude::ContainerExt;
+                let mut list = Vec::new();
+                let only = s("label");
+                let wins: Vec<&Win> = if only.is_some() || from.is_some() {
+                    vec![self.target(args, from)?]
+                } else {
+                    self.windows.values().collect()
+                };
+                for w in wins {
+                    if let Some(stack) = &w.views {
+                        for c in stack.children() {
+                            if let Ok(v) = c.downcast::<webkit2gtk::WebView>() {
+                                list.push(view_json(&v, stack, &w.label));
+                            }
+                        }
+                    }
+                }
+                Value::Array(list)
+            }
+            "view.devtools" => {
+                use webkit2gtk::{WebInspectorExt, WebViewExt};
+                if !self.dev {
+                    bail!("the inspector is only there while developing (phpxe-desktop run)");
+                }
+                if let Some(i) = self.view(args)?.2.inspector() {
+                    i.show();
+                }
+                Value::Null
+            }
             "events.emit" => {
                 let name = s("name").ok_or_else(|| anyhow!("which event? (name)"))?;
                 let data = args.get("data").cloned().unwrap_or(Value::Null);
@@ -809,8 +1076,12 @@ impl App {
             "notify" => {
                 let mut n = notify_rust::Notification::new();
                 n.summary(&s("title").unwrap_or_else(|| self.m.name.clone())).body(&s("body").unwrap_or_default()).appname(&self.m.name);
-                if crate::install::installed(&self.m).is_some() {
-                    // Desktops name and group a notification by its app's .desktop file once there is one.
+                // Desktops name and group a notification by its app's .desktop file once there is one: a profile's own
+                // entry (<id>.<profile>.desktop, written by the app) when it has one, else the app's.
+                let own = self.profile.is_some() && dirs::data_dir().is_some_and(|d| d.join("applications").join(format!("{}.desktop", self.class)).is_file());
+                if own {
+                    n.hint(notify_rust::Hint::DesktopEntry(self.class.clone()));
+                } else if crate::install::installed(&self.m).is_some() {
                     n.hint(notify_rust::Hint::DesktopEntry(self.m.id.clone()));
                 }
                 if let Some(icon) = &self.m.window.icon {
@@ -927,6 +1198,277 @@ fn browser_url(url: &str) -> bool {
     (url.starts_with("http://") || url.starts_with("https://")) && !url.chars().any(|c| c.is_control() || c.is_whitespace())
 }
 
+/// What a view may be sent to: a web page, or nothing yet.
+fn view_url(url: &str) -> bool {
+    browser_url(url) || url == "about:blank"
+}
+
+// region Views
+
+/// Makes a window's page its bar (`h` pixels at the top of `vbox`) and adds the stack its views go in, named after
+/// the window's label (how `tell` finds the window again).
+fn give_bar(vbox: &gtk::Box, page: &webkit2gtk::WebView, label: &str, h: f64) -> gtk::Stack {
+    use gtk::prelude::{BoxExt, WidgetExt};
+    vbox.set_child_packing(page, false, true, 0, gtk::PackType::Start);
+    page.set_size_request(-1, h.round() as i32);
+    page.set_visible(true);
+    let stack = gtk::Stack::new();
+    stack.set_widget_name(label);
+    stack.set_hexpand(true);
+    stack.set_vexpand(true);
+    vbox.pack_start(&stack, true, true, 0);
+    stack.show();
+    stack
+}
+
+/// Views are numbered across the app ("view-1", "view-2", …); the number is the view's widget name.
+static NEXT_VIEW: AtomicU32 = AtomicU32::new(1);
+
+/// A new view in `stack` (a window's tabs), hidden until shown: made in `context` (`view.open`, a middle click), or
+/// related to the view whose page asked for a window (`window.open`, `target=_blank`), so the new page keeps its
+/// `opener` (a sign-in pop-up answers the page that opened it). Its page gets no bridge: it's another site.
+fn new_view(proxy: &EventLoopProxy<UserEvent>, dev: bool, stack: &gtk::Stack, context: Option<&webkit2gtk::WebContext>, related: Option<&webkit2gtk::WebView>) -> webkit2gtk::WebView {
+    use gtk::prelude::{StackExt, WidgetExt};
+    use webkit2gtk::{SettingsExt, WebViewExt};
+    let id = format!("view-{}", NEXT_VIEW.fetch_add(1, Ordering::Relaxed));
+    let mut b = webkit2gtk::WebView::builder();
+    if let Some(r) = related {
+        b = b.related_view(r);
+    } else if let Some(c) = context {
+        b = b.web_context(c);
+    }
+    let view = b.build();
+    if let Some(s) = WebViewExt::settings(&view) {
+        s.set_enable_developer_extras(dev);
+        s.set_javascript_can_access_clipboard(true);
+        s.set_enable_back_forward_navigation_gestures(true);
+        s.set_enable_media_stream(true);
+        s.set_enable_webgl(true);
+    }
+    view.set_widget_name(&id);
+    stack.add_named(&view, &id);
+    view.show();
+    watch_page(&view);
+    wire_view(proxy, dev, &view, id);
+    view
+}
+
+/// The stack (a window's tabs) a view is in, named after its window.
+fn stack_of(v: &webkit2gtk::WebView) -> Option<gtk::Stack> {
+    use gtk::glib::prelude::Cast;
+    use gtk::prelude::WidgetExt;
+    v.parent()?.downcast::<gtk::Stack>().ok()
+}
+
+/// The bar page's widget above a stack of views.
+fn bar_of(stack: &gtk::Stack) -> Option<gtk::Widget> {
+    use gtk::glib::prelude::Cast;
+    use gtk::prelude::{ContainerExt, WidgetExt};
+    stack.parent()?.downcast::<gtk::Box>().ok()?.children().into_iter().next()
+}
+
+/// Tells the bar page of the view's window (`view.*` events).
+fn tell(proxy: &EventLoopProxy<UserEvent>, v: &webkit2gtk::WebView, name: &'static str, data: Value) {
+    use gtk::prelude::WidgetExt;
+    if let Some(stack) = stack_of(v) {
+        let _ = proxy.send_event(UserEvent::View { label: stack.widget_name().to_string(), name, data });
+    }
+}
+
+/// Takes a view out of its window and destroys it.
+fn drop_view(v: &webkit2gtk::WebView) {
+    use gtk::prelude::{ContainerExt, WidgetExtManual};
+    if let Some(stack) = stack_of(v) {
+        stack.remove(v);
+    }
+    unsafe {
+        v.destroy();
+    }
+}
+
+/// A view as `view.list` shows it.
+fn view_json(v: &webkit2gtk::WebView, stack: &gtk::Stack, window: &str) -> Value {
+    use gtk::glib::prelude::Cast;
+    use gtk::prelude::{StackExt, WidgetExt};
+    use webkit2gtk::WebViewExt;
+    json!({
+        "view": v.widget_name().to_string(), "window": window,
+        "url": v.uri().map(|u| u.to_string()).unwrap_or_default(), "title": v.title().map(|t| t.to_string()).unwrap_or_default(),
+        "loading": v.is_loading(), "progress": v.estimated_load_progress(),
+        "canGoBack": v.can_go_back(), "canGoForward": v.can_go_forward(),
+        "shown": stack.visible_child().as_ref() == Some(v.upcast_ref::<gtk::Widget>()),
+    })
+}
+
+/// What the bar page hears from a view: its title, address, loading and icon (a tab strip), full screen (the bar
+/// goes with it), the page closing itself, and a new window asked for (`view.newWindow`: a view made for it, hidden,
+/// which the page shows as a tab, moves to another window or closes).
+fn wire_view(proxy: &EventLoopProxy<UserEvent>, dev: bool, view: &webkit2gtk::WebView, id: String) {
+    use gtk::glib::prelude::Cast;
+    use gtk::prelude::WidgetExt;
+    use webkit2gtk::{FaviconDatabaseExt, LoadEvent, NavigationPolicyDecision, NavigationPolicyDecisionExt, NavigationType, PolicyDecisionExt, PolicyDecisionType, URIRequestExt, WebContextExt, WebViewExt};
+    let text = |s: Option<gtk::glib::GString>| s.map(|s| s.to_string()).unwrap_or_default();
+    let address = move |v: &webkit2gtk::WebView, id: &str| json!({"view": id, "url": text(v.uri()), "canGoBack": v.can_go_back(), "canGoForward": v.can_go_forward()});
+    {
+        let (p, i) = (proxy.clone(), id.clone());
+        view.connect_title_notify(move |v| tell(&p, v, "view.title", json!({"view": i, "title": text(v.title())})));
+    }
+    {
+        let (p, i) = (proxy.clone(), id.clone());
+        view.connect_uri_notify(move |v| tell(&p, v, "view.url", address(v, &i)));
+    }
+    {
+        let (p, i) = (proxy.clone(), id.clone());
+        view.connect_load_changed(move |v, e| {
+            if matches!(e, LoadEvent::Committed | LoadEvent::Finished) {
+                tell(&p, v, "view.url", address(v, &i));
+            }
+        });
+    }
+    {
+        let (p, i) = (proxy.clone(), id.clone());
+        view.connect_is_loading_notify(move |v| tell(&p, v, "view.loading", json!({"view": i, "loading": v.is_loading(), "progress": v.estimated_load_progress()})));
+    }
+    {
+        let (p, i) = (proxy.clone(), id.clone());
+        view.connect_estimated_load_progress_notify(move |v| tell(&p, v, "view.loading", json!({"view": i, "loading": v.is_loading(), "progress": v.estimated_load_progress()})));
+    }
+    {
+        let (p, i) = (proxy.clone(), id.clone());
+        view.connect_favicon_notify(move |v| {
+            let icon = v.uri().and_then(|u| v.context()?.favicon_database()?.favicon_uri(&u)).map(|u| u.to_string());
+            tell(&p, v, "view.icon", json!({"view": i, "icon": icon}));
+        });
+    }
+    {
+        let (p, i) = (proxy.clone(), id.clone());
+        view.connect_enter_fullscreen(move |v| {
+            if let Some(bar) = stack_of(v).and_then(|s| bar_of(&s)) {
+                bar.set_visible(false);
+            }
+            tell(&p, v, "view.fullscreen", json!({"view": i, "on": true}));
+            false
+        });
+    }
+    {
+        let (p, i) = (proxy.clone(), id.clone());
+        view.connect_leave_fullscreen(move |v| {
+            if let Some(bar) = stack_of(v).and_then(|s| bar_of(&s)) {
+                bar.set_visible(true);
+            }
+            tell(&p, v, "view.fullscreen", json!({"view": i, "on": false}));
+            false
+        });
+    }
+    {
+        let (p, i) = (proxy.clone(), id.clone());
+        view.connect_close(move |v| {
+            tell(&p, v, "view.closed", json!({"view": i}));
+            drop_view(v);
+        });
+    }
+    // The side buttons of a mouse go back and forward.
+    view.connect_button_press_event(|v, e| {
+        match e.button() {
+            8 => v.go_back(),
+            9 => v.go_forward(),
+            _ => return gtk::glib::Propagation::Proceed,
+        }
+        gtk::glib::Propagation::Stop
+    });
+    {
+        let (p, i) = (proxy.clone(), id.clone());
+        view.connect_create(move |v, action| {
+            let stack = stack_of(v)?;
+            let url = action.request().and_then(|r| r.uri()).map(|u| u.to_string()).unwrap_or_default();
+            let new = new_view(&p, dev, &stack, None, Some(v));
+            tell(&p, v, "view.newWindow", json!({"view": i, "url": url, "new": new.widget_name().to_string()}));
+            Some(new.upcast::<gtk::Widget>())
+        });
+    }
+    // A middle click (or Ctrl+click) on a link asks for a new window too: the link's page, in a view of its own.
+    {
+        let (p, i) = (proxy.clone(), id);
+        view.connect_decide_policy(move |v, decision, kind| {
+            if kind != PolicyDecisionType::NavigationAction {
+                return false;
+            }
+            let Some(d) = decision.downcast_ref::<NavigationPolicyDecision>() else { return false };
+            let Some(a) = d.navigation_action() else { return false };
+            let ctrl = a.modifiers() & gtk::gdk::ModifierType::CONTROL_MASK.bits() != 0;
+            let aside = a.mouse_button() == 2 || (a.mouse_button() == 1 && ctrl);
+            if a.navigation_type() != NavigationType::LinkClicked || !aside {
+                return false;
+            }
+            let Some(url) = a.request().and_then(|r| r.uri()).map(|u| u.to_string()) else { return false };
+            let Some(stack) = stack_of(v) else { return false };
+            d.ignore();
+            let new = new_view(&p, dev, &stack, v.context().as_ref(), None);
+            new.load_uri(&url);
+            tell(&p, v, "view.newWindow", json!({"view": i, "url": url, "new": new.widget_name().to_string()}));
+            true
+        });
+    }
+}
+
+/// "ctrl+shift+tab" → "<Control><Shift>Tab", what GTK parses; None for anything that isn't one key with modifiers.
+fn accelerator(shortcut: &str) -> Option<String> {
+    let mut mods = String::new();
+    let mut key: Option<String> = None;
+    for part in shortcut.split('+') {
+        match part.trim().to_ascii_lowercase().as_str() {
+            "ctrl" | "control" => mods.push_str("<Control>"),
+            "shift" => mods.push_str("<Shift>"),
+            "alt" => mods.push_str("<Alt>"),
+            "super" | "meta" | "cmd" | "win" => mods.push_str("<Super>"),
+            k => {
+                if key.is_some() {
+                    return None;
+                }
+                key = Some(key_name(k)?);
+            }
+        }
+    }
+    Some(format!("{mods}{}", key?))
+}
+
+/// A key as a shortcut names it → GDK's name for it.
+fn key_name(k: &str) -> Option<String> {
+    let name = match k {
+        "tab" => "Tab",
+        "left" => "Left",
+        "right" => "Right",
+        "up" => "Up",
+        "down" => "Down",
+        "escape" | "esc" => "Escape",
+        "enter" | "return" => "Return",
+        "space" => "space",
+        "backspace" => "BackSpace",
+        "delete" | "del" => "Delete",
+        "insert" => "Insert",
+        "home" => "Home",
+        "end" => "End",
+        "pageup" => "Page_Up",
+        "pagedown" => "Page_Down",
+        "plus" => "plus",
+        "minus" => "minus",
+        "equal" | "equals" => "equal",
+        "comma" => "comma",
+        "period" => "period",
+        "slash" => "slash",
+        "backslash" => "backslash",
+        "grave" | "backquote" => "grave",
+        "bracketleft" => "bracketleft",
+        "bracketright" => "bracketright",
+        k if k.len() == 1 && k.chars().all(|c| c.is_ascii_alphanumeric()) => return Some(k.to_string()),
+        k if k.len() >= 2 && k.starts_with('f') && k[1..].parse::<u8>().is_ok_and(|n| (1..=24).contains(&n)) => return Some(k.to_ascii_uppercase()),
+        _ => return None,
+    };
+    Some(name.to_string())
+}
+
+// endregion
+
 fn same_origin(url: &str, origin: &str) -> bool {
     url == origin || url.starts_with(&format!("{origin}/")) || url.starts_with(&format!("{origin}?")) || url.starts_with(&format!("{origin}#"))
 }
@@ -974,6 +1516,27 @@ fn load_png(path: &Path) -> Option<(Vec<u8>, u32, u32)> {
         _ => return None,
     };
     Some((rgba, info.width, info.height))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shortcuts_become_gtk_accelerators() {
+        assert_eq!(accelerator("ctrl+t").as_deref(), Some("<Control>t"));
+        assert_eq!(accelerator("Ctrl+Shift+Tab").as_deref(), Some("<Control><Shift>Tab"));
+        assert_eq!(accelerator("alt+left").as_deref(), Some("<Alt>Left"));
+        assert_eq!(accelerator("f5").as_deref(), Some("F5"));
+        assert_eq!(accelerator("ctrl+1").as_deref(), Some("<Control>1"));
+        assert_eq!(accelerator("ctrl+plus").as_deref(), Some("<Control>plus"));
+        assert_eq!(accelerator("super+pagedown").as_deref(), Some("<Super>Page_Down"));
+        assert_eq!(accelerator("ctrl"), None, "no key");
+        assert_eq!(accelerator("ctrl+t+u"), None, "two keys");
+        assert_eq!(accelerator("ctrl+"), None, "nothing after +");
+        assert_eq!(accelerator("f99"), None);
+        assert_eq!(accelerator("ctrl+ab"), None, "not a key");
+    }
 }
 
 // region Control socket
@@ -1138,13 +1701,12 @@ fn rejoin_on_lost_token(webview: &WebView, first_root: String, origin: String) {
 /// when it sends the page input); no answer for `HUNG_FOR`, or WebKit saying it stopped responding for that long =
 /// its process is ended; ended or crashed = the same address is loaded again in a new one, so the app comes back where
 /// it was.
-fn watch_page(webview: &WebView) {
+fn watch_page(view: &webkit2gtk::WebView) {
     use std::cell::Cell;
     use std::rc::Rc;
     use gtk::glib::clone::Downgrade;
     use webkit2gtk::{WebProcessTerminationReason, WebViewExt};
-    use wry::WebViewExtUnix;
-    let view = webview.webview();
+    let view = view.clone();
     let restart = |v: &webkit2gtk::WebView, why: &str| {
         eprintln!("the page {why}: restarting it");
         v.terminate_web_process();

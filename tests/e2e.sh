@@ -30,6 +30,11 @@ echo "== build (system PHP)"
 echo "== run"
 run_app "$work/e2e"
 
+echo "== a profile (--profile=p1): the same app as a separate instance, with its own storage and WM class"
+E2E_PROFILE=p1 run_app "$work/e2e" --profile=p1
+if [ -d "$data/profiles/p1/webview" ]; then echo "ok   the profile's web storage is in its own folder"; else echo "FAIL no profiles/p1/webview"; fail=1; fi
+if [ ! -e "$HOME/.cache/dev.phpxe.e2e/webview" ] || [ -z "$(ls -A "$HOME/.cache/dev.phpxe.e2e/webview" 2>/dev/null)" ]; then echo "ok   nothing of it in the app's own web storage"; else echo "(note: the app's own webview folder exists too: $(ls "$HOME/.cache/dev.phpxe.e2e/webview" | head -3 | tr '\n' ' '))"; fi
+
 echo "== hand-over: an app file runs through a newer installed command"
 # A stand-in for a newer installed phpxe-desktop: answers the probe as $1, notes how it was run, then is the real one.
 # shellcheck disable=SC2016 # the script is written with literal $1, $*, $@

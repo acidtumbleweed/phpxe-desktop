@@ -26,7 +26,7 @@ pub fn run(m: &Manifest, places: &Places, php: &Php, args: &[String], dev: bool)
         c.arg("-d").arg(format!("{k}={v}"));
     }
     c.arg("-r").arg(BOOT).arg("--").args(args);
-    let opts = server::Options { dev, control: Path::new("").to_path_buf(), args: args.to_vec() };
+    let opts = server::Options { dev, control: Path::new("").to_path_buf(), args: args.to_vec(), profile: None, file: None };
     for (k, v) in server::environment(m, places, "", &opts) {
         c.env(k, v);
     }

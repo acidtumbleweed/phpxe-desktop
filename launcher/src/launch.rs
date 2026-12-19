@@ -25,6 +25,10 @@ pub struct Launch {
     pub hash: String,
     /// Started at login (`--phpxe-background`): no window until asked, where there's a tray.
     pub background: bool,
+    /// `--phpxe-profile=<name>`: a separate instance of the app with its own windows and storage (`profile_option`).
+    pub profile: Option<String>,
+    /// The app's file (`PHPXE_APP_FILE`: how the app starts another copy of itself, say with a profile); none in `run`.
+    pub file: Option<PathBuf>,
     pub on_start: Option<Box<dyn FnOnce(EventLoopProxy<UserEvent>)>>,
 }
 
@@ -35,7 +39,7 @@ pub fn launch(l: Launch) -> Result<()> {
     let mut places = Places::for_app(&m, l.app_dir);
     places.hash = l.hash;
     places.packed();
-    let control = control_path(&m.id, l.dev)?;
+    let control = control_path(&m.id, l.dev, l.profile.as_deref())?;
     if !l.dev && m.single_instance && app::activate_running(&control, &l.args) {
         std::process::exit(0);
     }
@@ -48,7 +52,7 @@ pub fn launch(l: Launch) -> Result<()> {
         eprintln!("Note: {} needs {}", m.name, need.describe());
     }
     let listener = app::control_listener(&control)?;
-    let opts = server::Options { dev: l.dev, control: control.clone(), args: l.args.clone() };
+    let opts = server::Options { dev: l.dev, control: control.clone(), args: l.args.clone(), profile: l.profile.clone(), file: l.file.clone() };
     let server = server::start(&l.php, &m, &places, &opts)?;
     let start = match (page_option(&l.args), &m.install.open_url, l.args.iter().find(|a| !a.starts_with('-'))) {
         (Some(page), _, _) => page,
@@ -67,6 +71,8 @@ pub fn launch(l: Launch) -> Result<()> {
         control,
         control_listener: listener,
         background: l.background,
+        profile: l.profile,
+        file: l.file,
         on_start: l.on_start,
     })
 }
@@ -91,11 +97,15 @@ pub fn private_dir() -> Result<PathBuf> {
 
 #[cfg(feature = "gui")]
 /// The app's control socket: short (a socket path has a ~100 byte limit) and private (in `private_dir`). The same for
-/// every run of the app, so a second start finds the first.
-pub fn control_path(id: &str, dev: bool) -> Result<PathBuf> {
+/// every run of the app (and of each of its profiles), so a second start finds the first.
+pub fn control_path(id: &str, dev: bool, profile: Option<&str>) -> Result<PathBuf> {
     let dir = private_dir()?;
     let mut h: u64 = 0xcbf29ce484222325;
-    for b in id.bytes() {
+    let name = match profile {
+        Some(p) => format!("{id}@{p}"),
+        None => id.to_string(),
+    };
+    for b in name.bytes() {
         h = (h ^ b as u64).wrapping_mul(0x100000001b3);
     }
     Ok(dir.join(format!("{:012x}{}.sock", h & 0xffff_ffff_ffff, if dev { "-dev" } else { "" })))
@@ -137,6 +147,8 @@ const APP_HELP: &str = "Options:
   --where              Where it keeps its data, cache and files
   --background         Start without a window (in the tray), as at login
   --page=/path         Open at this page of the app (a running copy's window goes there)
+  --profile=<name>     Run as a separate instance called <name>: its own windows (class <id>.<name>), web storage and
+                       settings, beside the plain app and other profiles (letters, digits, - and _)
   --prefetch           Get its PHP ready (an app built without one downloads it once) and exit
   --version            Its version
   --help               This
@@ -157,6 +169,22 @@ pub fn page_option(args: &[String]) -> Option<String> {
         .filter_map(|a| a.strip_prefix("--phpxe-page=").or_else(|| a.strip_prefix("--page=")))
         .find(|p| app_page(p))
         .map(String::from)
+}
+
+/// `--phpxe-profile=<name>` (or `--profile=<name>`): the app as a separate instance (an app that wraps web sites runs
+/// one per site): its own control socket, port, WM class (`<id>.<name>`), web storage ({data}/profiles/<name>) and
+/// window icon. Only a plain name (`valid_profile`); anything else is ignored, so a bad name can't name a folder.
+pub fn profile_option(args: &[String]) -> Option<String> {
+    args.iter()
+        .filter_map(|a| a.strip_prefix("--phpxe-profile=").or_else(|| a.strip_prefix("--profile=")))
+        .find(|p| valid_profile(p))
+        .map(String::from)
+}
+
+/// A profile's name: a letter or digit, then up to 63 letters, digits, "-" or "_" (a folder name, part of a WM class).
+pub fn valid_profile(p: &str) -> bool {
+    let mut chars = p.chars();
+    matches!(chars.next(), Some(c) if c.is_ascii_alphanumeric()) && p.len() <= 64 && chars.all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
 /// A path of the app's own: "/…", never "//host" or a backslash, no whitespace or control characters, under 2 KB.
@@ -241,7 +269,8 @@ fn window_app(m: Manifest, p: &Payload, dir: PathBuf, places: Places, php: Php, 
     if !background {
         install::maybe_offer(&m, &p.file, &places, &php);
     }
-    launch(Launch { manifest: m, app_dir: dir.join("app"), php, dev: false, args, hash: p.hash[..16].to_string(), background, on_start: None })
+    let profile = profile_option(&args);
+    launch(Launch { manifest: m, app_dir: dir.join("app"), php, dev: false, args, hash: p.hash[..16].to_string(), background, profile, file: Some(p.file.clone()), on_start: None })
 }
 
 #[cfg(not(feature = "gui"))]
@@ -264,5 +293,20 @@ mod tests {
         assert_eq!(p(&["--phpxe-page=/\\evil"]), None, "backslash");
         assert_eq!(p(&["--phpxe-page=x"]), None, "a path");
         assert_eq!(p(&["/#/watch/5"]), None, "only the option");
+    }
+
+    #[test]
+    fn profile_option_takes_only_plain_names() {
+        let p = |a: &[&str]| profile_option(&a.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(p(&["--phpxe-profile=google-com"]), Some("google-com".into()));
+        assert_eq!(p(&["--page=/x", "--profile=Site_1"]), Some("Site_1".into()));
+        assert_eq!(p(&["--profile=../etc"]), None, "a path");
+        assert_eq!(p(&["--profile=.hidden"]), None, "starts with a dot");
+        assert_eq!(p(&["--profile=-x"]), None, "starts with a dash");
+        assert_eq!(p(&["--profile=a b"]), None, "a space");
+        assert_eq!(p(&["--profile="]), None, "empty");
+        assert_eq!(p(&[&format!("--profile={}", "a".repeat(65))]), None, "too long");
+        assert_eq!(p(&["--profile=Site", "--profile=other"]), Some("Site".into()), "the first");
+        assert_eq!(p(&["profile=x", "x"]), None, "only the option");
     }
 }

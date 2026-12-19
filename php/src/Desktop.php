@@ -55,6 +55,33 @@ final class Desktop
         return (array)json_decode((string)getenv('PHPXE_ARGS'), true);
     }
 
+    /**
+     * The profile this run is (`--profile=<name>`: a separate instance of the app with its own windows, web storage
+     * and settings, as an app that wraps web sites runs one per site), or null for the app itself.
+     */
+    public static function Profile(): ?string
+    {
+        $p = (string)getenv('PHPXE_PROFILE');
+        return $p === '' ? null : $p;
+    }
+
+    /** The profile's own folder (DataDir('profiles/<name>'): its web storage in `webview/`, an `icon.png` becomes the window icon), or null. */
+    public static function ProfileDir(): ?string
+    {
+        $d = (string)getenv('PHPXE_PROFILE_DIR');
+        return $d === '' ? null : $d;
+    }
+
+    /**
+     * The app's own file (the one people run and install), so the app can start another copy of itself (say with
+     * `--profile=<name>`); null while developing (`phpxe-desktop run` has no file).
+     */
+    public static function AppFile(): ?string
+    {
+        $f = (string)getenv('PHPXE_APP_FILE');
+        return $f === '' ? null : $f;
+    }
+
     // region Windows
 
     /** Opens another window on a page of the app ("/notes/3"); returns its label. */

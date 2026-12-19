@@ -50,6 +50,22 @@
       focus: win('focus'),
       list: () => call('window.list'),
       devtools: win('devtools'),
+      setBar: (height, opts = {}) => call('window.setBar', { ...opts, height }),
+    },
+    // Views: web pages of any site under a window's bar (a window opened with {bar: <height>}), as a browser's tabs.
+    view: {
+      open: (url, opts = {}) => call('view.open', { ...opts, url }),
+      show: (view) => call('view.show', { view }),
+      close: (view) => call('view.close', { view }),
+      load: (view, url) => call('view.load', { view, url }),
+      back: (view) => call('view.back', { view }),
+      forward: (view) => call('view.forward', { view }),
+      reload: (view) => call('view.reload', { view }),
+      stop: (view) => call('view.stop', { view }),
+      zoom: (view, zoom) => call('view.zoom', { view, zoom }),
+      move: (view, label, opts = {}) => call('view.move', { ...opts, view, label }),
+      list: (opts = {}) => call('view.list', opts),
+      devtools: (view) => call('view.devtools', { view }),
     },
     dialog: {
       open: (opts = {}) => call('dialog.open', opts),

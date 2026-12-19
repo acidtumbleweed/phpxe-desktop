@@ -358,7 +358,7 @@ fn hook(m: &Manifest, app: &Places, php: &Php, script: &str, when: &str) {
         c.arg("-r").arg("require $argv[1];").arg(server::join(&app.code, script));
     }
     c.current_dir(&app.app);
-    let opts = server::Options { dev: false, control: PathBuf::new(), args: vec![] };
+    let opts = server::Options { dev: false, control: PathBuf::new(), args: vec![], profile: None, file: None };
     for (k, v) in server::environment(m, app, "", &opts) {
         c.env(k, v);
     }

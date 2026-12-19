@@ -63,6 +63,25 @@ webview: WebKitGTK 4.1 on Linux) + PHP's built-in server + a PHP library (php/sr
 - **Opening at a page**: `--phpxe-page=/path` / `--page=` (`launch::page_option`, `app_page` = a path of the app
   only): the first start's `start`; a second start's `app.activate` → `App::go_to` (main window `load_url`, then
   `show`). `Server::first_url` keeps a `#fragment` after the token. **Every app window loads through the token** (`App::open` → `first_url` for app paths: a desktop window opened at login, before any main window, has no cookie yet). A window that loses the cookie anyway (a reload or restarted page process) gets the router's 403 marked `X-Phpxe-Token: missing` and loads the same address again through the token (`rejoin_on_lost_token`, at most every 5 s); e2e `/forget` in tests/e2e/page. **App windows stay on the app** (load-changed in `App::open`, `stays_in_app`): a navigation off the app (link, script) is stopped and opened in the browser; a redirect off it is only stopped; browser windows are exempt. e2e: tests/e2e/page (also an open redirect).
+- **Profiles** (`--phpxe-profile=<name>` / `--profile=`, `launch::profile_option`, `valid_profile`: `[A-Za-z0-9][A-Za-z0-9_-]{0,63}`): the
+  same app as a separate instance: `control_path(id, dev, profile)` and `stable_port` include it, prgname/program class
+  = `<id>.<profile>` (never `with_app_id`), the `WebContext` folder = `{data}/profiles/<name>/webview` (`Places::profile_dir`;
+  the plain app keeps `{cache}/webview`), window icon from that folder's icon.png, env `PHPXE_PROFILE`/`PHPXE_PROFILE_DIR`
+  (`Desktop::Profile/ProfileDir`), `app.info` `profile`/`profileDir`/`class`, the notify hint names `<class>.desktop` when the
+  app wrote one. The app's own file is `PHPXE_APP_FILE` (`Desktop::AppFile`, `app.info` `file`; none in `run`), so it
+  can start itself with a profile. xe-web runs one per wrapped site.
+- **Views** (tabs; `app.rs` region Views): `window.open(url, {bar: h})` packs the app's page as a bar (`set_child_packing`
+  expand false + `set_size_request`) over a `gtk::Stack` (`Win.views`, widget name = the window's label), and views are
+  plain `webkit2gtk::WebView`s in it (widget name = "view-N", `NEXT_VIEW`; made by `new_view` in the shared WebKit
+  context `App.webkit`, taken from the first window's page since wry keeps its context private; no bridge, devtools only
+  in dev). Commands `view.open/show/close/load/back/forward/reload/stop/zoom/move/list/devtools`, `window.setBar` (which also gives
+  a plain window a bar and stack through `give_bar`: an app's first window); events
+  to the bar page through `UserEvent::View {label}` (`tell` finds the window from the view's stack name, so `view.move`
+  needs no bookkeeping): `view.title/url/loading/icon/fullscreen/closed/newWindow`. `create` (window.open/_blank) makes a
+  **related** view (`related_view`: the pop-up keeps its opener) and a middle/Ctrl click (`decide-policy`) a fresh one,
+  both hidden, told as `view.newWindow {view, url, new}`: the page shows, moves or closes it. Full screen hides the bar
+  (`bar_of`). `shortcuts: [...]` → `accelerator()` → `gtk::accelerator_parse`, matched in the GTK window's
+  key-press-event before the focused widget sees it → `window.shortcut {key}`. e2e: "views" in tests/e2e/app.
 - **The tool installs itself** (`setup.rs`): `setup` copies the running file to ~/.local/bin (or /usr/local/bin,
   `--system`) by temp name + rename, `update` = `download()` (public URL, then `gh`: the repo is private) + `verify()`
   (.sha256) + the same install; no command from a file that isn't the installed one = `offer()` (tty prompt, else an rfd

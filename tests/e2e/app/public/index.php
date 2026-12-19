@@ -24,6 +24,9 @@ if ($path === '/php') {
     $r = [];
     $r['isDesktop'] = Desktop::IsDesktop();
     $r['dataDir'] = Desktop::DataDir() === getenv('PHPXE_DATA');
+    $r['profile'] = Desktop::Profile();
+    $r['profileDir'] = Desktop::ProfileDir() === null || (is_dir(Desktop::ProfileDir()) && Desktop::ProfileDir() === Desktop::DataDir('profiles/' . Desktop::Profile()));
+    $r['appFile'] = Desktop::AppFile() !== null && is_file(Desktop::AppFile()) && Desktop::AppFile() === getenv('PHPXE_APP_FILE');
     $r['args'] = Desktop::Args();
     Desktop::SetClipboard('from php');
     $r['clipboard'] = Desktop::GetClipboard();
@@ -39,6 +42,15 @@ if ($path === '/php') {
     $add('php', $r);
     header('Content-Type: application/json');
     exit(json_encode($r));
+}
+if ($path === '/tabs') {
+    // A bar page: it reports what its views tell it, so the main page can check the events arrived.
+    echo '<!doctype html><title>Tabs</title><p>tabs</p><script>
+      const seen = {};
+      for (const n of ["view.title", "view.url", "view.loading", "view.newWindow", "window.shortcut"]) phpxe.on(n, (d) => { (seen[n] ||= []).push(d); });
+      window.e2eSeen = () => seen;
+    </script>';
+    exit;
 }
 if ($path === '/second') {
     echo '<!doctype html><title>Second</title><p>second</p><script>
@@ -57,7 +69,7 @@ if ($path === '/second') {
   r.origin = location.origin;
   r.cookieHidden = document.cookie.indexOf('phpxe_token') === -1;
   r.query = location.search;
-  await t('info', () => phpxe.app.info().then(i => ({id: i.id, dev: i.dev, hasData: !!i.data})));
+  await t('info', () => phpxe.app.info().then(i => ({id: i.id, dev: i.dev, hasData: !!i.data, profile: i.profile, class: i.class, file: typeof i.file === 'string' && i.file.length > 0})));
   await t('clipboard', async () => { await phpxe.clipboard.write('from js'); return phpxe.clipboard.read(); });
   // A frame (here a sandboxed one: another origin) reaches the same message handler, but without the window's key
   // its command is ignored: the clipboard keeps what the page wrote.
@@ -110,6 +122,40 @@ if ($path === '/second') {
     const l = await phpxe.window.list();
     await phpxe.window.close({label: 'site'});
     return {browser: l.find(w => w.label === 'site')?.browser, own: l.find(w => w.label === 'main')?.browser};
+  });
+  // Views: tabs under a bar page. A window without a bar has no room for them; only web pages go in one.
+  await t('viewNoBar', () => phpxe.view.open(elsewhere));
+  await t('views', async () => {
+    await phpxe.window.open('/tabs', {label: 'tabs', bar: 40, width: 500, height: 400, shortcuts: ['ctrl+t', 'ctrl+shift+tab', 'alt+left']});
+    const v = await phpxe.view.open(elsewhere, {label: 'tabs'});
+    const v2 = await phpxe.view.open('about:blank', {label: 'tabs', show: false});
+    let list = await phpxe.view.list({label: 'tabs'});
+    const loaded = async () => { for (let i = 0; i < 50; i++) { const l = await phpxe.view.list({label: 'tabs'}); const x = l.find(w => w.view === v); if (x && !x.loading && x.url.endsWith('/files/hello.txt')) return x; await new Promise(r => setTimeout(r, 100)); } return null; };
+    const first = await loaded();
+    await phpxe.view.close(v2);
+    const after = await phpxe.view.list({label: 'tabs'});
+    const windows = await phpxe.window.list();
+    await phpxe.view.load(v, 'about:blank');
+    await phpxe.view.close(v);
+    const none = await phpxe.view.list({label: 'tabs'});
+    return {two: list.length, ids: list.map(w => w.view).sort(), shown: list.find(w => w.view === v)?.shown, hidden: list.find(w => w.view === v2)?.shown,
+      url: first?.url.endsWith('/files/hello.txt'), loaded: first ? !first.loading : null, canGoBack: first?.canGoBack,
+      afterClose: after.map(w => w.view), windowViews: windows.find(w => w.label === 'tabs')?.views, none: none.length};
+  });
+  await t('viewFile', () => phpxe.view.open('file:///etc/passwd', {label: 'tabs'}));
+  await t('viewGone', () => phpxe.view.show('view-999'));
+  await t('badShortcut', () => phpxe.window.open('/tabs', {label: 'bad', bar: 30, shortcuts: ['ctrl+']}));
+  await t('badBar', () => phpxe.window.open('/tabs', {label: 'bad', bar: 'tall'}));
+  await phpxe.window.close({label: 'tabs'});
+  // A plain window (the app's first) gets a bar and views through setBar; 0 can't give one.
+  await t('setBarPlain', async () => {
+    await phpxe.window.open('/tabs', {label: 'plain', width: 500, height: 400});
+    const refused = await phpxe.view.open(elsewhere, {label: 'plain'}).then(() => 'opened', (e) => e.message);
+    await phpxe.window.setBar(36, {label: 'plain'});
+    const v = await phpxe.view.open('about:blank', {label: 'plain'});
+    const n = (await phpxe.view.list({label: 'plain'})).length;
+    await phpxe.window.close({label: 'plain'});
+    return {refused: refused.startsWith('the window "plain" has no bar'), opened: typeof v === 'string', n};
   });
   await t('elsewhereRefused', () => phpxe.window.open(elsewhere, {label: 'nope'}));
   await t('browserFileRefused', () => phpxe.window.open('file:///etc/passwd', {label: 'nope', browser: true}));

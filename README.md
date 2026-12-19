@@ -360,6 +360,7 @@ sudo ./notes --install --system   # for everyone: /opt/phpxe-desktop/<id>/, /usr
 ./notes --where              # where it keeps things
 ./notes --background         # start as at login (background apps: in the tray)
 ./notes --page='/#/note/42'  # open at a page of the app (a running copy's window goes there)
+./notes --profile=work       # a separate instance called "work": its own windows, web storage and settings
 ```
 
 With `install.prompt` the first run offers to install it (once). Installing again, from a newer file, updates it.
@@ -375,6 +376,16 @@ and a server redirect to another site (an open redirect, say) is stopped, so nei
 window on someone else's page. Windows opened with `browser: true` are for another site and are left alone. Still,
 `--page` lets another program open any page of your app while it's signed in, so a page should never change anything
 just by being opened: do changes with POST and a CSRF token.
+
+`--profile=<name>` (or `--phpxe-profile`) runs the app as a separate instance: its own control socket and port (a
+second start with the same profile goes to the running one), its own web storage (cookies, logins, caches: all of it
+in `{data}/profiles/<name>/webview`, so it can be measured or removed on its own), its windows' WM class
+`<id>.<name>` (a menu entry of its own with that `StartupWMClass` gets its own place in the dock), and the window icon
+from `{data}/profiles/<name>/icon.png` when the app has put one there. PHP sees `Desktop::Profile()` and
+`Desktop::ProfileDir()` (`PHPXE_PROFILE`, `PHPXE_PROFILE_DIR`), pages `phpxe.app.info().profile`. A name is letters,
+digits, `-` and `_` (up to 64; anything else is ignored). This is how an app that wraps web sites runs one copy of
+itself per site, each looking like an app of its own, while the plain app (no profile) manages them: it starts
+`Desktop::AppFile()` (its own file, `PHPXE_APP_FILE`; `app.info` `file`) with `--profile=<name>`.
 
 ### What an app needs
 
@@ -473,6 +484,8 @@ if (Desktop::IsDesktop()) {
 | Method | |
 |---|---|
 | `IsDesktop()`, `IsDev()`, `Id()`, `Args()` | Where it's running and what it was started with. |
+| `Profile()`, `ProfileDir()` | The profile this run is (`--profile=<name>`, see [Installing](#installing)) and its folder, or null. |
+| `AppFile()` | The app's own file (`PHPXE_APP_FILE`), so it can start another copy of itself (`--profile=…`); null in `run`. |
 | `DataDir($sub)`, `CacheDir($sub)`, `AppDir()` | Its folders (created when asked for). |
 | `OpenWindow($url, $opts)`, `CloseWindow($label)`, `SetTitle($title, $label)`, `Windows()` | Windows. |
 | `Emit($name, $data, $label)` | An event for the pages. |
@@ -508,6 +521,8 @@ await phpxe.window.bounds();                    // {x, y, width, height} on the 
 await phpxe.window.move(40, 60); await phpxe.window.setLayer('below');  // normal | below | above
 phpxe.on('saved', (data) => …);                 // events from Desktop::Emit or phpxe.emit
 phpxe.on('window.moved', ({x, y}) => …);        // this window was moved (by the person or by move())
+await phpxe.window.open('/tabs', {bar: 36, shortcuts: ['ctrl+t', 'ctrl+w']});  // a bar over views (tabs), see below
+const v = await phpxe.view.open('https://example.com/', {label: 'tabs'});      // a view in that window
 ```
 
 Every `window.*` call acts on the window that asks, or on another one given its `label` in the options.
@@ -543,6 +558,48 @@ addresses; without `browser`, a window only shows the app's own pages. The page 
 the app (the bridge runs only on the app's own origin, and only with its window's key); its title becomes the window's,
 the right-click menu and the inspector are the browser's own, and `window.list` marks it `browser: true`. Showing the
 app never brings one forward. `window.reload` / `window.focus` / `window.close` with its `label` work on it as usual.
+
+### Views: tabs under a bar
+
+An app that shows other sites as a browser does (a web site wrapped as an app, a tab strip over a site) opens a window
+with a **bar**: `phpxe.window.open('/tabs', {bar: 36})`. The app's page then takes the top 36 pixels of the window,
+and **views** fill the rest: web pages of any site, each a tab, one shown at a time. The page is the tab strip, the
+address bar, whatever the app wants; the views are the sites.
+
+```js
+const v = await phpxe.view.open('https://example.com/');          // a new view, shown ({show: false}: behind)
+await phpxe.view.show(v); await phpxe.view.close(v);
+await phpxe.view.load(v, 'https://example.com/about'); await phpxe.view.back(v); await phpxe.view.forward(v);
+await phpxe.view.reload(v); await phpxe.view.stop(v); await phpxe.view.zoom(v, 1.25);
+await phpxe.view.list();        // [{view, window, url, title, loading, progress, canGoBack, canGoForward, shown}]
+await phpxe.view.move(v, 'other');   // to another window with a bar (its tab now)
+await phpxe.window.setBar(0);        // the bar's height (0 hides it); on a window opened without one, gives it a bar and views
+phpxe.on('view.title', ({view, title}) => …);
+phpxe.on('view.url', ({view, url, canGoBack, canGoForward}) => …);
+phpxe.on('view.loading', ({view, loading, progress}) => …);
+phpxe.on('view.icon', ({view, icon}) => …);           // the page's icon (an address), when it has one
+phpxe.on('view.fullscreen', ({view, on}) => …);       // a video gone full screen: the bar is hidden meanwhile
+phpxe.on('view.closed', ({view}) => …);               // the page closed itself (window.close())
+phpxe.on('view.newWindow', ({view, url, new: n}) => …);  // see below
+```
+
+A view's page gets no `window.phpxe` (it's another site) and keeps its own right-click menu; its downloads go to
+Downloads with a notification, like a window's; the side buttons of a mouse go back and forward; a page that hangs or
+crashes is restarted like an app page. `view.*` calls name the view (`view.open` takes the window's `label` in its
+options, else the caller's); `view.list` without a `label` lists every window's.
+
+**New windows.** When a page asks for a window (`window.open`, `target="_blank"`, a middle or Ctrl click on a link),
+the launcher makes a view for it, hidden, and tells the bar page `view.newWindow` with the view that asked (`view`),
+the address (`url`) and the new view (`new`). The page decides: `view.show(new)` makes it a tab here,
+`view.move(new, label)` puts it in another window (one it opened with a bar first), `view.close(new)` drops it (and
+opens the address some other way, say in another app). A view opened by a page through `window.open` is related to
+it, so a sign-in pop-up still reaches the page that opened it (`window.opener`, `postMessage`) and can close itself.
+
+**Shortcuts.** A window opened with `shortcuts: ['ctrl+t', 'ctrl+w', 'ctrl+tab', 'ctrl+shift+tab', 'ctrl+l',
+'alt+left', 'f5']` hears those key combinations wherever the keyboard is in the window, a view's page included, as
+`window.shortcut` (`{key: 'ctrl+t'}`), and the page never gets them. Modifiers `ctrl`, `shift`, `alt`, `super`; keys
+are letters, digits, `f1`–`f24`, `tab`, `left`/`right`/`up`/`down`, `enter`, `escape`, `space`, `backspace`,
+`delete`, `home`/`end`, `pageup`/`pagedown`, `plus`/`minus`/`equal`, and a few punctuation names.
 
 The windows behave like an app's:
 

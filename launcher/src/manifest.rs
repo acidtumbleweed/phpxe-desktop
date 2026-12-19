@@ -460,6 +460,12 @@ impl Places {
         }
     }
 
+    /// A profile's own folder ({data}/profiles/<name>): its web storage (`webview/`), and whatever the app keeps for
+    /// it (an icon.png there becomes the window icon).
+    pub fn profile_dir(&self, name: &str) -> PathBuf {
+        self.data.join("profiles").join(name)
+    }
+
     /// A packed build (protect "pack"): its code is read from app.phar in place.
     pub fn packed(&mut self) {
         let phar = self.app.join(PACKED);
