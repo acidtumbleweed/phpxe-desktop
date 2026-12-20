@@ -1807,6 +1807,53 @@ pub fn keep_log(path: &Path, what: &str) {
     let _ = LOG_FILE.set(path.to_path_buf());
 }
 
+/// A crash of the window process itself (a segmentation fault inside WebKit, a graphics driver or GStreamer) said
+/// nothing: a shell printed "Segmentation fault" at best, the menu nothing at all. The fatal signals get a handler
+/// that writes which signal and the stack (each frame's library and offset: enough to tell WebKit from a driver
+/// from GStreamer) to stderr (the terminal, or launcher.log), then lets the signal end the process as before, core
+/// dump included (`SA_RESETHAND`: a second fault inside the handler ends it too).
+pub fn crash_notes() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    unsafe {
+        for sig in [libc::SIGSEGV, libc::SIGBUS, libc::SIGILL, libc::SIGFPE, libc::SIGABRT] {
+            let mut a: libc::sigaction = std::mem::zeroed();
+            a.sa_sigaction = crashed as extern "C" fn(libc::c_int, *mut libc::siginfo_t, *mut libc::c_void) as usize;
+            a.sa_flags = libc::SA_SIGINFO | libc::SA_ONSTACK | libc::SA_RESETHAND | libc::SA_NODEFER;
+            libc::sigemptyset(&mut a.sa_mask);
+            libc::sigaction(sig, &a, std::ptr::null_mut());
+        }
+    }
+}
+
+/// The handler: only write(2) and glibc's backtrace, which need no allocation.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+extern "C" fn crashed(sig: libc::c_int, _: *mut libc::siginfo_t, _: *mut libc::c_void) {
+    let name: &[u8] = match sig {
+        libc::SIGSEGV => b"segmentation fault",
+        libc::SIGBUS => b"bus error",
+        libc::SIGILL => b"illegal instruction",
+        libc::SIGFPE => b"arithmetic error",
+        libc::SIGABRT => b"abort",
+        _ => b"fatal signal",
+    };
+    let digits = [b'0' + ((sig / 10) % 10) as u8, b'0' + (sig % 10) as u8];
+    unsafe {
+        let out = |b: &[u8]| {
+            libc::write(2, b.as_ptr() as *const libc::c_void, b.len());
+        };
+        out(b"\n---- the window process crashed: ");
+        out(name);
+        out(b" (signal ");
+        out(if sig >= 10 { &digits[..] } else { &digits[1..] });
+        out(b"); the stack, newest first:\n");
+        let mut frames = [std::ptr::null_mut::<libc::c_void>(); 64];
+        let n = libc::backtrace(frames.as_mut_ptr(), frames.len() as libc::c_int);
+        libc::backtrace_symbols_fd(frames.as_ptr(), n, 2);
+        out(b"---- the process ends now\n");
+        libc::raise(sig);
+    }
+}
+
 /// `secs` since the Unix epoch as "2026-12-20 05:30:00 UTC" (no date crate: the launcher stays small).
 pub fn date_time(secs: u64) -> String {
     let days = (secs / 86_400) as i64;

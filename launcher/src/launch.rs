@@ -46,6 +46,7 @@ pub fn launch(l: Launch) -> Result<()> {
     if !l.dev {
         app::keep_log(&places.cache.join("logs/launcher.log"), &format!("{} {}{}", m.name, m.version, l.profile.as_deref().map(|p| format!(" (profile {p})")).unwrap_or_default()));
     }
+    app::crash_notes();
     let problems = l.php.problems(&m.php);
     if !problems.is_empty() {
         bail!("{} can't run with this PHP: {}", m.name, problems.join("; "));

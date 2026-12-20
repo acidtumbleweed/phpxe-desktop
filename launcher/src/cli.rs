@@ -869,6 +869,7 @@ fn info(args: &[&str]) -> Result<()> {
         "file": exe,
         "installed": installed,
         "webkit": webkit,
+        "video": crate::video::check(),
         "display": std::env::var("DISPLAY").is_ok() || std::env::var("WAYLAND_DISPLAY").is_ok(),
         "settings": crate::settings::json(&crate::settings::path())?,
         "runtimes": { "configFiles": runtime::config_paths(), "system": system, "stored": stored, "store": package::store() },
@@ -905,6 +906,12 @@ fn doctor(args: &[&str]) -> Result<()> {
     println!("phpxe-desktop {} ({})", env!("CARGO_PKG_VERSION"), pack::target());
     let webkit = webkit_found();
     println!("{}WebKitGTK 4.1{}", ok(webkit), if webkit { "" } else { ": sudo apt install libwebkit2gtk-4.1-0" });
+    let video = crate::video::check();
+    match (&video.install, video.lacking.is_empty()) {
+        (_, true) => println!("{}video in app windows: GStreamer plugins for WebM, MP4, H.264 and VP9", ok(true)),
+        (Some(cmd), _) => println!("{}video in app windows: GStreamer plugins missing for {}: {cmd}", ok(false), video.lacking.join(", ")),
+        (None, _) => println!("{}video in app windows: GStreamer plugins missing for {} (gstreamer libav, from RPM Fusion or Packman on this distribution)", ok(false), video.lacking.join(", ")),
+    }
     let display = std::env::var("DISPLAY").is_ok() || std::env::var("WAYLAND_DISPLAY").is_ok();
     println!("{}a display{}", ok(display), if display { "" } else { " (no DISPLAY or WAYLAND_DISPLAY: windows can't open here)" });
     #[cfg(feature = "gui")]

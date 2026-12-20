@@ -98,21 +98,26 @@ pm=
 for p in apt-get dnf pacman zypper; do command -v "$p" >/dev/null && { pm=$p; break; }; done
 
 runtime_pkgs=()
+video_pkgs=()
 dev_pkgs=()
 case $pm in
     apt-get)
         runtime_pkgs=(libwebkit2gtk-4.1-0 libgtk-3-0 libxdo3 ca-certificates desktop-file-utils)
+        video_pkgs=(gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav)
         dev_pkgs=(build-essential pkg-config git unzip libwebkit2gtk-4.1-dev libgtk-3-dev libxdo-dev libssl-dev
             php-cli php-mbstring php-xml php-curl php-zip php-sqlite3 php-gd) ;;
     dnf)
         runtime_pkgs=(webkit2gtk4.1 gtk3 libxdo ca-certificates desktop-file-utils)
+        video_pkgs=(gstreamer1-plugins-good gstreamer1-plugins-bad-free)
         dev_pkgs=(gcc gcc-c++ make pkgconf-pkg-config git unzip webkit2gtk4.1-devel gtk3-devel libxdo-devel openssl-devel
             php-cli php-mbstring php-xml php-pdo php-gd php-sodium) ;;
     pacman)
         runtime_pkgs=(webkit2gtk-4.1 gtk3 xdotool ca-certificates desktop-file-utils)
+        video_pkgs=(gst-plugins-good gst-plugins-bad gst-libav)
         dev_pkgs=(base-devel git unzip openssl php php-sqlite php-gd) ;;
     zypper)
         runtime_pkgs=(libwebkit2gtk-4_1-0 libgtk-3-0 libxdo3 ca-certificates desktop-file-utils)
+        video_pkgs=(gstreamer-plugins-good gstreamer-plugins-bad)
         dev_pkgs=(gcc gcc-c++ make pkg-config git unzip webkit2gtk3-devel gtk3-devel libxdo-devel libopenssl-devel
             php8 php8-mbstring php8-xmlreader php8-sqlite php8-gd php8-sodium php8-zip php8-curl) ;;
 esac
@@ -134,6 +139,17 @@ have_libs() { # the libraries the launcher links to
     done
 }
 
+have_video() { # the GStreamer plugins web video needs (WebKit plays through GStreamer): VP8/VP9, the H.264/VP9 parsers, H.264/AAC
+    local plugin dir found
+    for plugin in libgstvpx.so libgstvideoparsersbad.so libgstlibav.so; do
+        found=no
+        for dir in /usr/lib/*/gstreamer-1.0 /usr/lib64/gstreamer-1.0 /usr/lib/gstreamer-1.0; do
+            [ -e "$dir/$plugin" ] && found=yes
+        done
+        [ "$found" = yes ] || return 1
+    done
+}
+
 bold "1. Libraries for app windows"
 if have_libs; then
     note "WebKitGTK 4.1, GTK 3 and libxdo are here."
@@ -143,6 +159,14 @@ else
     note "Installing ${runtime_pkgs[*]} (${pm}; sudo may ask for your password)…"
     install_pkgs "${runtime_pkgs[@]}" || die "The packages couldn't be installed. On Debian/Ubuntu older than 22.04 there's no WebKitGTK 4.1: phpxe-desktop needs Ubuntu 22.04, Debian 12, Fedora 37 or newer."
     have_libs || note "Note: the libraries still aren't all found; apps may not open their windows."
+fi
+if have_video; then
+    note "Video in app windows: the GStreamer plugins are here."
+elif [ "$deps" = no ] || [ -z "$pm" ] || [ ${#video_pkgs[@]} -eq 0 ]; then
+    note "Video in app windows needs GStreamer's plugins good, bad and libav${pm:+ ($pm install ${video_pkgs[*]})}; without them videos stay black or crash the player."
+else
+    note "Installing ${video_pkgs[*]} (video in app windows)…"
+    install_pkgs "${video_pkgs[@]}" || note "They couldn't be installed: videos in app windows may stay black (phpxe-desktop doctor says what's missing)."
 fi
 
 if [ "$dev" = yes ]; then
