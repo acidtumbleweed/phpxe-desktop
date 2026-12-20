@@ -43,6 +43,9 @@ pub fn launch(l: Launch) -> Result<()> {
     if !l.dev && m.single_instance && app::activate_running(&control, &l.args) {
         std::process::exit(0);
     }
+    if !l.dev {
+        app::keep_log(&places.cache.join("logs/launcher.log"), &format!("{} {}{}", m.name, m.version, l.profile.as_deref().map(|p| format!(" (profile {p})")).unwrap_or_default()));
+    }
     let problems = l.php.problems(&m.php);
     if !problems.is_empty() {
         bail!("{} can't run with this PHP: {}", m.name, problems.join("; "));

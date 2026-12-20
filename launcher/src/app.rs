@@ -1570,6 +1570,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn dates_are_formatted_without_a_date_crate() {
+        assert_eq!(date_time(0), "1970-01-01 00:00:00 UTC");
+        assert_eq!(date_time(951_782_400), "2000-02-29 00:00:00 UTC", "a leap day");
+        assert_eq!(date_time(1_798_951_800), "2027-01-03 04:50:00 UTC");
+        assert_eq!(date_time(1_766_208_600), "2025-12-20 05:30:00 UTC");
+    }
+
+    #[test]
+    fn a_third_crash_within_a_minute_is_too_many() {
+        let mut c = Crashes::default();
+        let t = Instant::now();
+        assert!(!c.too_many(t));
+        assert!(!c.too_many(t + Duration::from_secs(20)));
+        assert!(c.too_many(t + Duration::from_secs(40)), "the third");
+        let mut c = Crashes::default();
+        assert!(!c.too_many(t));
+        assert!(!c.too_many(t + Duration::from_secs(30)));
+        assert!(!c.too_many(t + Duration::from_secs(61)), "the first one is over a minute old");
+        assert!(c.too_many(t + Duration::from_secs(62)));
+    }
+
+    #[test]
+    fn the_crash_page_escapes_and_links_the_address() {
+        let h = crash_page("https://x.test/a?b=1&c=<2>", "crashed", Some(Path::new("/home/me/.cache/app/logs/launcher.log")));
+        assert!(h.contains("href=\"https://x.test/a?b=1&amp;c=&lt;2&gt;\""), "{h}");
+        assert!(h.contains("<code>/home/me/.cache/app/logs/launcher.log</code>"));
+        assert!(h.contains("crashed three times in a minute"));
+        assert!(!crash_page("https://x.test/", "ended", None).contains("<code>/"), "no log, no path");
+    }
+
+    #[test]
     fn shortcuts_become_gtk_accelerators() {
         assert_eq!(accelerator("ctrl+t").as_deref(), Some("<Control>t"));
         assert_eq!(accelerator("Ctrl+Shift+Tab").as_deref(), Some("<Control><Shift>Tab"));
@@ -1744,13 +1775,99 @@ fn rejoin_on_lost_token(webview: &WebView, first_root: String, origin: String) {
     });
 }
 
+/// Where the launcher's own output goes for an installed app (`keep_log`); none while developing or on a terminal.
+static LOG_FILE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// An installed app's output (the launcher's notes, WebKit's and GStreamer's messages, a panic) would be lost: the
+/// menu, and apps that start others (xe-web's site windows), give it no terminal. Each of stdout and stderr that
+/// isn't a terminal goes to `path` instead (appended; turned over past 2 MB like php.log), after a line saying what
+/// started, so a window that died leaves its last words there. On a terminal nothing changes.
+pub fn keep_log(path: &Path, what: &str) {
+    use std::io::Write;
+    use std::os::unix::io::AsRawFd;
+    let not_tty: Vec<i32> = [1, 2].into_iter().filter(|&fd| unsafe { libc::isatty(fd) } == 0).collect();
+    if not_tty.is_empty() {
+        return;
+    }
+    let Some(dir) = path.parent() else { return };
+    if std::fs::create_dir_all(dir).is_err() {
+        return;
+    }
+    if std::fs::metadata(path).map(|m| m.len() > 2_000_000).unwrap_or(false) {
+        let _ = std::fs::rename(path, path.with_extension("log.1"));
+    }
+    let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) else { return };
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let _ = writeln!(f, "---- {what} started {}", date_time(secs));
+    for fd in not_tty {
+        unsafe {
+            libc::dup2(f.as_raw_fd(), fd);
+        }
+    }
+    let _ = LOG_FILE.set(path.to_path_buf());
+}
+
+/// `secs` since the Unix epoch as "2026-12-20 05:30:00 UTC" (no date crate: the launcher stays small).
+pub fn date_time(secs: u64) -> String {
+    let days = (secs / 86_400) as i64;
+    let (h, m, s) = ((secs / 3600) % 24, (secs / 60) % 60, secs % 60);
+    // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let mo = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(mo <= 2);
+    format!("{y:04}-{mo:02}-{d:02} {h:02}:{m:02}:{s:02} UTC")
+}
+
+/// Ends of a page's process close together: `too_many` = the third within `CRASH_WINDOW`, when loading the page
+/// again would only crash it again (a video the decoder can't take crashes the moment it plays).
+#[derive(Default)]
+struct Crashes(Vec<Instant>);
+
+const CRASH_WINDOW: Duration = Duration::from_secs(60);
+const CRASHES_TOLERATED: usize = 2;
+
+impl Crashes {
+    fn too_many(&mut self, now: Instant) -> bool {
+        self.0.retain(|t| now.duration_since(*t) < CRASH_WINDOW);
+        self.0.push(now);
+        self.0.len() > CRASHES_TOLERATED
+    }
+}
+
+/// The page shown when a page's process keeps dying: what happened, where the details are and what to try, with a
+/// link that loads the page again (a plain link: the page has no bridge).
+fn crash_page(url: &str, why: &str, log: Option<&Path>) -> String {
+    let e = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;");
+    let details = match log {
+        Some(p) => format!("<p>What the page's process said is in <code>{}</code>.</p>", e(&p.to_string_lossy())),
+        None => String::new(),
+    };
+    format!(
+        "<!doctype html><html><head><meta charset=\"utf-8\"><title>The page keeps stopping</title><style>body{{font:16px/1.5 system-ui,sans-serif;max-width:40em;margin:3em auto;padding:0 1.5em;color:#222;background:#fff}}h1{{font-size:1.4em}}code{{word-break:break-all}}a.again{{display:inline-block;margin-top:1em;padding:.5em 1.2em;border:1px solid #888;border-radius:6px;color:inherit;text-decoration:none}}@media(prefers-color-scheme:dark){{body{{color:#ddd;background:#1e1e1e}}}}</style></head><body>\
+<h1>The page keeps stopping</h1>\
+<p>The process showing <code>{url}</code> {why} three times in a minute, so it wasn't started again.</p>\
+<p>When it happens while a video plays, the computer's video decoder or graphics driver is the usual cause: in xe-control (or <code>phpxe-desktop settings</code>) turn <b>hardware video decoding</b> off, then, if it goes on, the <b>DMA-BUF renderer</b>, then <b>accelerated compositing</b>.</p>\
+{details}\
+<p><a class=\"again\" href=\"{url}\">Load the page again</a></p></body></html>",
+        url = e(url),
+        why = e(why),
+    )
+}
+
 /// A page whose process hangs (a media decoder that locked up, a script that never returns) or crashes would leave a
 /// dead window. The window asks the page for a trivial answer every `CHECK_EVERY` (WebKit itself only notices a hang
 /// when it sends the page input); no answer for `HUNG_FOR`, or WebKit saying it stopped responding for that long =
 /// its process is ended; ended or crashed = the same address is loaded again in a new one, so the app comes back where
-/// it was.
+/// it was. A process that ends three times within a minute isn't started again (`Crashes`): the view shows
+/// `crash_page` instead, since a page that crashes on arrival (a video the decoder can't take) would only loop.
 fn watch_page(view: &webkit2gtk::WebView) {
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
     use std::rc::Rc;
     use gtk::glib::clone::Downgrade;
     use webkit2gtk::{WebProcessTerminationReason, WebViewExt};
@@ -1790,13 +1907,21 @@ fn watch_page(view: &webkit2gtk::WebView) {
         }
         gtk::glib::ControlFlow::Continue
     });
-    view.connect_web_process_terminated(|v, why| {
-        eprintln!("the page's process ended ({}): loading it again", match why {
+    let crashes: Rc<RefCell<Crashes>> = Rc::default();
+    view.connect_web_process_terminated(move |v, why| {
+        let what = match why {
             WebProcessTerminationReason::Crashed => "crashed",
-            WebProcessTerminationReason::ExceededMemoryLimit => "out of memory",
-            WebProcessTerminationReason::TerminatedByApi => "restarted",
-            _ => "unknown",
-        });
+            WebProcessTerminationReason::ExceededMemoryLimit => "ran out of memory",
+            WebProcessTerminationReason::TerminatedByApi => "was restarted",
+            _ => "ended",
+        };
+        let url = v.uri().map(|u| u.to_string()).unwrap_or_default();
+        if crashes.borrow_mut().too_many(Instant::now()) {
+            eprintln!("the page's process {what} at {url}: the third time in a minute, so it's left stopped");
+            v.load_alternate_html(&crash_page(&url, what, LOG_FILE.get().map(|p| p.as_path())), &url, Some(&url));
+            return;
+        }
+        eprintln!("the page's process {what} at {url}: loading it again");
         v.reload();
     });
 }

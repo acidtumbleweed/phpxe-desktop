@@ -82,7 +82,12 @@ dist/notes  =  [ phpxe-desktop launcher ][ zip: app/ + runtime/ (PHP) ][ length 
 - A page that hangs or crashes comes back by itself: the window checks every 5 seconds that the page still answers
   (a trivial script), and when it hasn't for 15 seconds (a video decoder that locked up, a script that never returns),
   or its process crashed or ran out of memory, the page's process is restarted and the same address loaded again.
-  The launcher prints why on its output.
+  The launcher prints why on its output. A process that ends three times within a minute is left stopped instead: the
+  window says what happened, where the details are and which settings to try, with a link to load the page again (a
+  video the computer's decoder can't take would otherwise crash the page again the moment it loads).
+- An installed app's output (those notes, WebKit's and GStreamer's messages, a panic) is kept in
+  `~/.cache/<id>/logs/launcher.log` whenever the app has no terminal (started from the menu, or by another app), turned
+  over past 2 MB; its PHP writes `logs/php.log` beside it. Started from a terminal, the output stays there.
 - Every app reads this computer's **settings for app windows** first thing (next section): graphics and video
   workarounds such as WebKit's DMA-BUF renderer, which is off by default where NVIDIA's own driver is loaded (it can
   leave a window black or frozen during video while the page keeps running).
@@ -106,6 +111,10 @@ it when it starts (apps built with phpxe-desktop 0.5.3 or later: each app carrie
 
 Your own environment always wins: a variable already set (a terminal's `WEBKIT_DISABLE_DMABUF_RENDERER=0 my-app`) is
 never changed. The variables are for the window: the app's PHP, and the programs it starts, don't get them.
+
+A window that dies or goes blank while a video plays is almost always the computer's video decoder or graphics driver
+under WebKit: try `hardwareVideo off` first, then `dmabuf off`, then `compositing off`, and look at the app's
+`~/.cache/<id>/logs/launcher.log` for what the page's process said.
 
 ```bash
 phpxe-desktop settings                      # what's set, and what an app would set on this computer

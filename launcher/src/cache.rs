@@ -69,7 +69,7 @@ pub fn parts(dir: &Path, declared: &[CacheEntry]) -> Vec<Part> {
     let webview = dir.join("webview");
     add("web", "Web cache", "Pages, scripts and pictures the app's windows keep to open faster. Fetched again when needed.",
         false, WEB_CACHE.iter().map(|n| webview.join(n)).collect(), false);
-    add("logs", "Logs", "What the app's PHP wrote while it ran: errors and warnings.", false, vec![dir.join("logs")], false);
+    add("logs", "Logs", "What the app's PHP and its windows wrote while they ran: errors and warnings.", false, vec![dir.join("logs")], false);
     for c in declared {
         let about = if c.about.is_empty() { "Kept by the app; it makes it again when it needs it." } else { c.about.as_str() };
         add(&format!("app:{}", c.path), &c.label, about, c.keep, vec![dir.join(&c.path)], true);
