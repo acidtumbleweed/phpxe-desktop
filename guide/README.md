@@ -1,6 +1,6 @@
 # The phpxe-desktop guide (an xepress content pack)
 
-The whole guide to phpxe-desktop, 28 chapters in seven parts with a tutorial, as content you import into an
+The whole guide to phpxe-desktop, 29 chapters in seven parts with a tutorial, as content you import into an
 [xepress](https://github.com/acidtumbleweed/xepress) site. It uses xepress's built-in **Reference** theme (a contents
 tree, an outline, callouts, copy buttons on code).
 

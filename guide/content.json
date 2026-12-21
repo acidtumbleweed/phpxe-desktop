@@ -91,7 +91,7 @@
         {
             "slug": "desktop-writing",
             "name": "Writing the app",
-            "description": "phpxe templates for apps, the front controller, keeping data, and running the same app in a browser.",
+            "description": "phpxe templates for apps, the front controller, keeping data, running the same app in a browser, and an app that's also a website.",
             "sort": "oldest",
             "position": 3,
             "parent": "desktop"
@@ -243,10 +243,18 @@
             "published_at": "2026-12-04 10:00"
         },
         {
+            "slug": "desktop-also-a-website",
+            "title": "An app that's also a website",
+            "category": "desktop-writing",
+            "file": "articles/14-desktop-also-a-website.md",
+            "excerpt": "One folder, two front doors: the window on the desktop and a web server for a phone's browser, with one shared core. What stays one, what each side gets, the web side's own security, and phpxe-web.json so the tools know.",
+            "published_at": "2026-12-04 10:05"
+        },
+        {
             "slug": "desktop-php-api",
             "title": "The desktop from PHP",
             "category": "desktop-os",
-            "file": "articles/14-desktop-php-api.md",
+            "file": "articles/15-desktop-php-api.md",
             "excerpt": "Phpxe\\Desktop\\Desktop, method by method: places, windows, events, dialogs, notifications, the clipboard, opening things outside.",
             "published_at": "2026-12-04 10:10"
         },
@@ -254,7 +262,7 @@
             "slug": "desktop-js-api",
             "title": "The desktop from JavaScript",
             "category": "desktop-os",
-            "file": "articles/15-desktop-js-api.md",
+            "file": "articles/16-desktop-js-api.md",
             "excerpt": "window.phpxe, call by call: app, window, dialog, notify, clipboard, shell, emit and on. Promises, errors and what pages may not do.",
             "published_at": "2026-12-04 10:20"
         },
@@ -262,7 +270,7 @@
             "slug": "desktop-windows-events",
             "title": "Windows and events",
             "category": "desktop-os",
-            "file": "articles/16-desktop-windows-events.md",
+            "file": "articles/17-desktop-windows-events.md",
             "excerpt": "The main window and the others, labels, sizes and titles, links and target=_blank, downloads, and events between PHP and every window.",
             "published_at": "2026-12-04 10:30"
         },
@@ -270,7 +278,7 @@
             "slug": "desktop-dialogs",
             "title": "Dialogs, notifications and the clipboard",
             "category": "desktop-os",
-            "file": "articles/17-desktop-dialogs.md",
+            "file": "articles/18-desktop-dialogs.md",
             "excerpt": "Open, save, folder and message dialogs from PHP or JavaScript, filters and starting folders, notifications, and copying and pasting.",
             "published_at": "2026-12-04 10:40"
         },
@@ -278,7 +286,7 @@
             "slug": "desktop-file-types",
             "title": "Files your app opens",
             "category": "desktop-os",
-            "file": "articles/18-desktop-file-types.md",
+            "file": "articles/19-desktop-file-types.md",
             "excerpt": "Your own file types and the ones you can open, openUrl, a second start going to the running app, and the arguments you were started with.",
             "published_at": "2026-12-04 10:50"
         },
@@ -286,7 +294,7 @@
             "slug": "desktop-building",
             "title": "Building the single file",
             "category": "desktop-shipping",
-            "file": "articles/19-desktop-building.md",
+            "file": "articles/20-desktop-building.md",
             "excerpt": "What build does step by step, before commands, excludes, the two modes, the file's name, and looking inside with inspect.",
             "published_at": "2026-12-04 11:00"
         },
@@ -294,7 +302,7 @@
             "slug": "desktop-runtimes",
             "title": "PHP runtimes",
             "category": "desktop-shipping",
-            "file": "articles/20-desktop-runtimes.md",
+            "file": "articles/21-desktop-runtimes.md",
             "excerpt": "Static, packed and system PHPs: which one to use when, pack, fetch, import, the runtime config, and checking extensions.",
             "published_at": "2026-12-04 11:10"
         },
@@ -302,7 +310,7 @@
             "slug": "desktop-installing",
             "title": "Installing and uninstalling",
             "category": "desktop-shipping",
-            "file": "articles/21-desktop-installing.md",
+            "file": "articles/22-desktop-installing.md",
             "excerpt": "--install for you or for everyone, what it adds, the first-run offer, hooks, --where, and removing it cleanly.",
             "published_at": "2026-12-04 11:20"
         },
@@ -310,7 +318,7 @@
             "slug": "desktop-versions",
             "title": "New versions",
             "category": "desktop-shipping",
-            "file": "articles/22-desktop-versions.md",
+            "file": "articles/23-desktop-versions.md",
             "excerpt": "Version numbers, what happens on the user's computer when a new file arrives, keeping data across versions, and the id that never changes.",
             "published_at": "2026-12-04 11:30"
         },
@@ -318,7 +326,7 @@
             "slug": "desktop-xepress-app",
             "title": "xepress as a desktop app",
             "category": "desktop-xepress",
-            "file": "articles/23-desktop-xepress-app.md",
+            "file": "articles/24-desktop-xepress-app.md",
             "excerpt": "A whole CMS in a window: the example manifest, where its storage goes, building and running it, and what's different from a server.",
             "published_at": "2026-12-04 11:40"
         },
@@ -326,7 +334,7 @@
             "slug": "desktop-how-it-works",
             "title": "How it works inside",
             "category": "desktop-inside",
-            "file": "articles/24-desktop-how-it-works.md",
+            "file": "articles/25-desktop-how-it-works.md",
             "excerpt": "The single file, unpacking, PHP's server, the router, the token, the bridge and the control socket: and why each piece is there.",
             "published_at": "2026-12-04 11:50"
         },
@@ -334,7 +342,7 @@
             "slug": "desktop-manifest-reference",
             "title": "phpxe-desktop.json reference",
             "category": "desktop-inside",
-            "file": "articles/25-desktop-manifest-reference.md",
+            "file": "articles/26-desktop-manifest-reference.md",
             "excerpt": "Every key of the manifest, with its default and an example.",
             "published_at": "2026-12-04 12:00"
         },
@@ -342,7 +350,7 @@
             "slug": "desktop-command-reference",
             "title": "Command reference",
             "category": "desktop-inside",
-            "file": "articles/26-desktop-command-reference.md",
+            "file": "articles/27-desktop-command-reference.md",
             "excerpt": "Every phpxe-desktop command and option, and the options every built app understands.",
             "published_at": "2026-12-04 12:10"
         },
@@ -350,7 +358,7 @@
             "slug": "desktop-troubleshooting",
             "title": "Troubleshooting",
             "category": "desktop-inside",
-            "file": "articles/27-desktop-troubleshooting.md",
+            "file": "articles/28-desktop-troubleshooting.md",
             "excerpt": "Blank windows, PHP that won't start, missing extensions, no display, logs, the inspector, and starting again from clean.",
             "published_at": "2026-12-04 12:20"
         },
@@ -358,7 +366,7 @@
             "slug": "desktop-whats-next",
             "title": "What's next",
             "category": "desktop-inside",
-            "file": "articles/28-desktop-whats-next.md",
+            "file": "articles/29-desktop-whats-next.md",
             "excerpt": "Windows and macOS, protecting your code, serving from the archive, and how to follow along.",
             "published_at": "2026-12-04 12:30"
         }
