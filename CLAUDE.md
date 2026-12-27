@@ -110,10 +110,11 @@ webview: WebKitGTK 4.1 on Linux) + PHP's built-in server + a PHP library (php/sr
   command + PATH lines, xe-market, xe-control and xe-widget (`install_app`; xe-widget's autostart stays the person's choice) checked against `market_keys` and pinned in xe-market's settings, `--dev` tools; keep it
   shellcheck-clean and its questions on /dev/tty). `runtime fetch` uses the same `download()`. `new` = `TEMPLATES` (hello,
   todo: examples/* via include_str!; `personalise()` swaps name/id/slug) + `composer install`.
-- **File dialogs** = `gtk::FileChooserNative` on the UI thread (`App::file_dialog`), never rfd's FileDialog: rfd runs
-  its own GTK thread, which deadlocks against tao's (the window froze). rfd is for message dialogs only, and only once
-  the event loop runs: before it (the install offer) rfd's GTK thread keeps GTK's main context and tao panics, so those
-  go through `install::ask` (a child process of the same file, `--phpxe-dialog`).
+- **Dialogs** run on the UI thread: `gtk::FileChooserNative` (`App::file_dialog`) and `gtk::MessageDialog`
+  (`message_box`: `dialog.message` and `fatal`), never rfd's once the event loop runs: rfd hands them to a GTK thread of
+  its own and waits, but only tao's thread can run what it queued (the window froze for good). Before the loop (the
+  install offer) rfd's GTK thread keeps GTK's main context and tao panics, so those go through `install::ask` (a child
+  process of the same file, `--phpxe-dialog`); rfd is only for processes with no event loop.
 - **Protect** (`build.protect` / `--protect`: none | strip | pack; `package::protect_code` + assets/protect.php run with
   the app's PHP): a staged copy, PHP stripped (`php_strip_whitespace`), pack = everything but the manifest and icon in
   `app/app.phar` (gz) + `phar`/`zlib` added to the packaged manifest's extensions. At run time `Places::packed()` sets
@@ -131,7 +132,7 @@ webview: WebKitGTK 4.1 on Linux) + PHP's built-in server + a PHP library (php/sr
   PATH, else app ids via `installed_id`) is checked by `doctor` and noted at start, never fetched here (stores do); side copies of the command = `requires::stored()` in `<data>/phpxe-desktop/versions/<v>/` (`command_for` → first on the app's PATH + PHPXE_DESKTOP_COMMAND in `server::environment`; `info --json` `commands`); `--system` = /opt + /usr/local (root).
 - Tests (must stay green): `cd launcher && cargo test`; `tests/e2e.sh launcher/target/release/phpxe-desktop` (needs
   xvfb-run, dbus-launch, php: builds tests/e2e/app, runs every bridge/control call, install/uninstall, a bundled PHP;
-  with xdotool + dunst, `tests/e2e/session.sh` also answers file dialogs by title and checks notifications).
+  with xdotool + dunst, `tests/e2e/session.sh` also answers message boxes and file dialogs by title and checks notifications).
   Screenshots: `xvfb-run -a -s "-screen 0 1200x800x24" bash -c 'dbus-launch --exit-with-session <app> & sleep 8;
   import -window root out.png; kill %1'`. Never `rm -rf $HOME` in tests: point HOME at a temp folder.
 - **Console apps** (`kind` console, `console.rs`): the entry `require`d by `php -r` (works inside a phar) with the

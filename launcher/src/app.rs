@@ -325,7 +325,21 @@ fn get_path(port: u16, token: &str, path: &str) -> bool {
 
 fn fatal(title: &str, message: &str) {
     eprintln!("{message}");
-    let _ = rfd::MessageDialog::new().set_title(title).set_description(message).set_level(rfd::MessageLevel::Error).show();
+    message_box(None, title, message, gtk::MessageType::Error, gtk::ButtonsType::Ok);
+}
+
+/// A message box on the UI thread (the one tao runs GTK on), modal to `parent`; true = OK or Yes. Never rfd's here: it
+/// hands the box to a GTK thread of its own and blocks this one until it's answered, but only this thread can run what
+/// it queued, so the window froze for good.
+fn message_box(parent: Option<&gtk::ApplicationWindow>, title: &str, message: &str, kind: gtk::MessageType, buttons: gtk::ButtonsType) -> bool {
+    use gtk::prelude::*;
+    let d = gtk::MessageDialog::new(parent, gtk::DialogFlags::MODAL, kind, buttons, title);
+    d.set_title(title);
+    d.set_secondary_text(Some(message));
+    let answer = d.run();
+    // SAFETY: made here, and nothing else holds it.
+    unsafe { d.destroy() };
+    matches!(answer, gtk::ResponseType::Ok | gtk::ResponseType::Yes)
 }
 
 impl App {
@@ -1066,25 +1080,19 @@ impl App {
             }
             "dialog.save" => json!(self.file_dialog(args, from, gtk::FileChooserAction::Save, false).into_iter().next()),
             "dialog.message" => {
-                let level = match s("kind").as_deref() {
-                    Some("warning") => rfd::MessageLevel::Warning,
-                    Some("error") => rfd::MessageLevel::Error,
-                    _ => rfd::MessageLevel::Info,
+                let kind = match s("kind").as_deref() {
+                    Some("warning") => gtk::MessageType::Warning,
+                    Some("error") => gtk::MessageType::Error,
+                    _ => gtk::MessageType::Info,
                 };
                 let buttons = match s("buttons").as_deref() {
-                    Some("okcancel") => rfd::MessageButtons::OkCancel,
-                    Some("yesno") => rfd::MessageButtons::YesNo,
-                    _ => rfd::MessageButtons::Ok,
+                    Some("okcancel") => gtk::ButtonsType::OkCancel,
+                    Some("yesno") => gtk::ButtonsType::YesNo,
+                    _ => gtk::ButtonsType::Ok,
                 };
-                let mut d = rfd::MessageDialog::new()
-                    .set_title(s("title").unwrap_or_else(|| self.m.name.clone()))
-                    .set_description(s("message").unwrap_or_default())
-                    .set_level(level)
-                    .set_buttons(buttons);
-                if let Ok(w) = self.target(args, from) {
-                    d = d.set_parent(&w.window);
-                }
-                json!(matches!(d.show(), rfd::MessageDialogResult::Ok | rfd::MessageDialogResult::Yes))
+                let parent = self.target(args, from).ok().map(|w| w.window.gtk_window().clone());
+                let title = s("title").unwrap_or_else(|| self.m.name.clone());
+                json!(message_box(parent.as_ref(), &title, &s("message").unwrap_or_default(), kind, buttons))
             }
             "notify" => {
                 let mut n = notify_rust::Notification::new();

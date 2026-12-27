@@ -43,6 +43,10 @@ if ($path === '/php') {
     header('Content-Type: application/json');
     exit(json_encode($r));
 }
+if ($path === '/ask') { // a message box from PHP
+    header('Content-Type: application/json');
+    exit(json_encode(Desktop::Message('From PHP?', ['title' => 'e2e ask', 'buttons' => 'okcancel'])));
+}
 if ($path === '/tabs') {
     // A bar page: it reports what its views tell it, so the main page can check the events arrived.
     echo '<!doctype html><title>Tabs</title><p>tabs</p><script>
@@ -161,7 +165,10 @@ if ($path === '/second') {
   });
   await t('elsewhereRefused', () => phpxe.window.open(elsewhere, {label: 'nope'}));
   await t('browserFileRefused', () => phpxe.window.open('file:///etc/passwd', {label: 'nope', browser: true}));
-  // A file picker and a notification (tests/e2e/session.sh answers the picker with Escape, or picks a file).
+  // Message boxes, file pickers and a notification (tests/e2e/session.sh answers them by their titles).
+  await t('messageYes', () => phpxe.dialog.message('Yes?', {title: 'e2e yes', buttons: 'yesno', kind: 'warning'}));
+  await t('messageNo', () => phpxe.dialog.message('No?', {title: 'e2e no', buttons: 'yesno'}));
+  await t('messagePhp', () => fetch('/ask').then((a) => a.json()));
   await t('pickCancel', () => phpxe.dialog.open({title: 'e2e cancel', multiple: true}));
   await t('pickFile', () => phpxe.dialog.open({title: 'e2e pick', filters: [{name: 'Text', extensions: ['txt']}]}));
   await t('saveCancel', () => phpxe.dialog.save({title: 'e2e save', name: 'out.txt'}));

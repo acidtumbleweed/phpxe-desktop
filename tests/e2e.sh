@@ -87,6 +87,23 @@ if grep -qx "/#/watch/7" "$pages" 2>/dev/null; then echo "ok   a second start se
 if grep -qx "/?back=\?" "$pages" 2>/dev/null; then echo "ok   a window that lost its token cookie comes back through the token"; else echo "FAIL a window without its cookie"; cat "$pages" 2>/dev/null; fail=1; fi
 if grep -qx "/#/after" "$pages" 2>/dev/null && ! grep -q "away shown" "$pages"; then echo "ok   a redirect off the app is never shown, the window stays on the app"; else echo "FAIL a redirect off the app"; cat "$pages" 2>/dev/null; fail=1; fi
 
+if [ "$E2E_DESKTOP" = 1 ]; then
+    echo "== PHP stops: the app says so in a message box, and ends when it's answered"
+    rm -f "$pages" "$work/ended"
+    # shellcheck disable=SC2016 # run by the inner bash
+    timeout 40 xvfb-run -a -s "-screen 0 1024x768x24" dbus-launch --exit-with-session bash -c '
+        "$1" & app=$!
+        for _ in $(seq 50); do [ -s "$2" ] && break; sleep 0.2; done
+        pkill -KILL -P $app
+        for _ in $(seq 40); do
+            for w in $(xdotool search --name "^phpxe-desktop e2e page\$" 2>/dev/null); do xdotool windowfocus "$w" key Return 2>/dev/null; done
+            sleep 0.25
+            kill -0 $app 2>/dev/null || { echo yes >"$3/ended"; break; }
+        done
+        kill -KILL $app 2>/dev/null' _ "$work/e2e-page" "$pages" "$work" >"$work/stop.log" 2>&1 || true
+    if [ -e "$work/ended" ]; then echo "ok   the message box is shown, answered, and the app ends"; else echo "FAIL the app hung when PHP stopped"; tail -5 "$work/stop.log"; fail=1; fi
+fi
+
 echo "== install"
 "$work/e2e" --install
 for f in "$HOME/.local/bin/phpxe-desktop-e2e" "$HOME/.local/share/applications/dev.phpxe.e2e.desktop" \
