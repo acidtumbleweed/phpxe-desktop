@@ -392,13 +392,8 @@ mod tests {
         let me = std::process::id();
         let start = proc_start(me).expect("our own start time");
         assert!(start > 0);
-        // Another process that lives through the test (ping: Windows has no sleep, and timeout needs a console).
-        let mut other = if cfg!(windows) {
-            std::process::Command::new("ping").args(["-n", "30", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn()
-        } else {
-            std::process::Command::new("sleep").arg("30").spawn()
-        }
-        .expect("a process to watch");
+        // Another process that lives through the test.
+        let mut other = crate::platform::long_lived_child();
         let (pid, pstart) = (other.id(), proc_start(other.id()).expect("its start time"));
         // Older launchers wrote the pid alone: it counts while any process has the pid.
         fs::write(dir.join(".running"), format!("{pid}")).unwrap();

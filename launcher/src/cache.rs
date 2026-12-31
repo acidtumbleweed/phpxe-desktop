@@ -221,10 +221,13 @@ mod tests {
 
         // While a copy runs, nothing is cleared.
         write(&dir.join("versions/def/.complete"), 1);
-        // (our own pid doesn't count as "another copy": init's is always alive)
-        fs::write(dir.join("versions/def/.running"), "1").unwrap();
+        // (our own pid doesn't count as "another copy": another process's does)
+        let mut other = crate::platform::long_lived_child();
+        fs::write(dir.join("versions/def/.running"), other.id().to_string()).unwrap();
         assert!(running(&dir));
         assert!(clear("com.example.c", &dir, &declared, &["logs".into()]).is_err());
+        let _ = other.kill();
+        let _ = other.wait();
         let _ = fs::remove_dir_all(dir.parent().unwrap());
     }
 }

@@ -28,6 +28,17 @@ pub fn release_asset(console: bool) -> String {
     format!("phpxe-desktop{}-{OS}-{}{}", if console { "-console" } else { "" }, std::env::consts::ARCH, std::env::consts::EXE_SUFFIX)
 }
 
+/// For tests: another process that lives until killed (ping: Windows has no sleep, and timeout needs a console).
+#[cfg(test)]
+pub fn long_lived_child() -> std::process::Child {
+    if cfg!(windows) {
+        std::process::Command::new("ping").args(["-n", "30", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn()
+    } else {
+        std::process::Command::new("sleep").arg("30").spawn()
+    }
+    .expect("a process to watch")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
