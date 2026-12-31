@@ -74,7 +74,7 @@ pub fn stored() -> Vec<(String, std::path::PathBuf)> {
         .flatten()
         .filter_map(|e| {
             let v = e.file_name().to_string_lossy().to_string();
-            let exe = e.path().join(COMMAND);
+            let exe = e.path().join(crate::platform::exe_name(COMMAND));
             (crate::version::valid(&format!("={v}")) && exe.is_file()).then_some((v, exe))
         })
         .collect();

@@ -54,7 +54,7 @@ pub fn build(dir: &Path, opts: &BuildOptions) -> Result<Built> {
     if !opts.skip_before {
         for cmd in &m.build.before {
             eprintln!("> {cmd}");
-            let status = Command::new("sh").arg("-c").arg(cmd).current_dir(dir).status().with_context(|| format!("can't run {cmd}"))?;
+            let status = crate::platform::shell(cmd).current_dir(dir).status().with_context(|| format!("can't run {cmd}"))?;
             if !status.success() {
                 bail!("\"{cmd}\" failed ({status})");
             }
@@ -94,7 +94,7 @@ pub fn build(dir: &Path, opts: &BuildOptions) -> Result<Built> {
 
     let out = match &opts.out {
         Some(o) => o.clone(),
-        None => dir.join("dist").join(m.command()),
+        None => dir.join("dist").join(if cfg!(windows) && opts.mode.as_deref() != Some("script") && m.build.mode != "script" { crate::platform::exe_name(&m.command()) } else { m.command() }),
     };
     if let Some(d) = out.parent() {
         fs::create_dir_all(d)?;
@@ -163,7 +163,7 @@ const SCRIPT_PHP: &str = include_str!("../assets/script.php");
 
 /// The asset name of the console launcher in a phpxe-desktop release.
 pub fn console_asset() -> String {
-    format!("phpxe-desktop-console-linux-{}", std::env::consts::ARCH)
+    crate::platform::release_asset(true)
 }
 
 /// The launcher a console app gets (no GTK/WebKit: it runs where no desktop is installed): this program when it is
@@ -191,10 +191,7 @@ fn console_launcher() -> Result<Vec<u8>> {
             path
         }
     };
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o755));
-    }
+    let _ = crate::platform::make_executable(&path);
     let out = Command::new(&path).arg("version").output().with_context(|| format!("can't run the console launcher {}", path.display()))?;
     let said = String::from_utf8_lossy(&out.stdout);
     if !said.starts_with(&format!("phpxe-desktop {version} (console")) {
@@ -273,11 +270,10 @@ fn resolve(dir: &Path, p: &str) -> String {
 }
 
 fn add_file<W: Write + io::Seek>(z: &mut zip::ZipWriter<W>, path: &Path, name: &str, stored: bool) -> Result<()> {
-    use std::os::unix::fs::PermissionsExt;
     let meta = fs::metadata(path)?;
     let opts = SimpleFileOptions::default()
         .compression_method(if stored { zip::CompressionMethod::Stored } else { zip::CompressionMethod::Deflated })
-        .unix_permissions(meta.permissions().mode() & 0o777)
+        .unix_permissions(crate::platform::file_mode(&meta))
         .large_file(meta.len() > 0xFFFF_0000);
     z.start_file(name, opts)?;
     io::copy(&mut File::open(path)?, z)?;

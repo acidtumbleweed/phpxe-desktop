@@ -424,7 +424,7 @@ impl Manifest {
 
 /// "public/index.php" yes; "/etc", "../x", "" no.
 pub fn clean_relative(p: &str) -> bool {
-    !p.is_empty() && !p.starts_with('/') && !p.contains('\\') && p.split('/').all(|s| s != ".." && !s.is_empty())
+    !p.is_empty() && !p.starts_with('/') && !p.contains('\\') && !p.contains(':') && p.split('/').all(|s| s != ".." && !s.is_empty())
 }
 
 /// Where this app keeps things on this computer.
@@ -555,6 +555,7 @@ mod tests {
         assert!(ok(r#"[{"path": "a/b.db", "label": "Index"}]"#));
         assert!(!ok(r#"[{"path": "../x", "label": "X"}]"#));
         assert!(!ok(r#"[{"path": "/tmp", "label": "X"}]"#));
+        assert!(!ok(r#"[{"path": "C:/tmp", "label": "X"}]"#));
         assert!(!ok(r#"[{"path": "versions/x", "label": "X"}]"#));
         assert!(!ok(r#"[{"path": "webview", "label": "X"}]"#));
         assert!(!ok(r#"[{"path": "x", "label": ""}]"#));

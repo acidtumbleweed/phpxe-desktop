@@ -391,7 +391,7 @@ fn run_window(m: Manifest, dir: PathBuf, php: runtime::Php, app_args: Vec<String
 fn run_dev_commands(m: &Manifest, dir: &Path) -> bool {
     for cmd in &m.dev.run {
         eprintln!("> {cmd}");
-        match Command::new("sh").arg("-c").arg(cmd).current_dir(dir).status() {
+        match crate::platform::shell(cmd).current_dir(dir).status() {
             Ok(s) if s.success() => {}
             Ok(s) => {
                 eprintln!("\"{cmd}\" failed ({s})");
@@ -860,7 +860,7 @@ fn info(args: &[&str]) -> Result<()> {
     let installed: Vec<PathBuf> = [crate::setup::bin_dir(false).ok(), crate::setup::bin_dir(true).ok()]
         .into_iter()
         .flatten()
-        .map(|d| d.join("phpxe-desktop"))
+        .map(|d| d.join(crate::platform::exe_name("phpxe-desktop")))
         .filter(|p| p.exists())
         .collect();
     let out = serde_json::json!({
@@ -890,6 +890,7 @@ fn info(args: &[&str]) -> Result<()> {
 
 /// WebKitGTK 4.1 in the linker's cache. ldconfig lives in /sbin, often not on a user's PATH (or an app's); nothing
 /// on stderr, so `info --json` stays plain JSON.
+#[cfg(target_os = "linux")]
 fn webkit_found() -> bool {
     Command::new("sh")
         .arg("-c")
@@ -898,6 +899,13 @@ fn webkit_found() -> bool {
         .status()
         .map(|s| s.success())
         .unwrap_or(false)
+}
+
+/// Elsewhere the system's own web view draws the windows (Windows: WebView2, part of Windows 11 and of Windows 10
+/// since Edge came with it).
+#[cfg(not(target_os = "linux"))]
+fn webkit_found() -> bool {
+    true
 }
 
 fn doctor(args: &[&str]) -> Result<()> {
@@ -1017,10 +1025,10 @@ fn apps_json() -> Vec<serde_json::Value> {
                 }
                 _ => serde_json::json!({ "mode": "unknown" }),
             };
-            // Its icon as installed (the biggest picture: an SVG, else the largest PNG size folder).
-            let icon = i.files.iter().filter(|f| f.to_string_lossy().contains("/icons/hicolor/")).max_by_key(|f| {
+            // Its icon as installed (the biggest picture: an SVG, else the largest PNG size folder; the .ico on Windows).
+            let icon = i.files.iter().filter(|f| f.to_string_lossy().contains("/icons/hicolor/") || f.extension().is_some_and(|x| x == "ico")).max_by_key(|f| {
                 let s = f.to_string_lossy();
-                if s.ends_with(".svg") { u32::MAX } else { s.split("/hicolor/").nth(1).and_then(|r| r.split('x').next()).and_then(|n| n.parse().ok()).unwrap_or(0) }
+                if s.ends_with(".svg") || s.ends_with(".ico") { u32::MAX } else { s.split("/hicolor/").nth(1).and_then(|r| r.split('x').next()).and_then(|n| n.parse().ok()).unwrap_or(0) }
             });
             serde_json::json!({ "id": i.id, "name": manifest.as_ref().map(|m| m.name.clone()).unwrap_or(i.name.clone()), "version": i.version,
                 "kind": i.kind, "system": i.system, "file": i.file, "needs": needs, "php": php, "icon": icon,

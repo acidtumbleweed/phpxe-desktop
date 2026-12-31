@@ -1,12 +1,12 @@
 //! `phpxe-desktop stop <app id>`: ends an app that's running (its windows, or in the tray). Each of its processes
-//! (every unpacked copy's `.running`) is asked to quit through its control socket (`app.quit`, what the tray's Quit
-//! does), given a few seconds, then ended with SIGTERM; `--force` kills one that still won't stop. For xe-control's
+//! (every unpacked copy's `.running`) is asked to quit through its control channel (`app.quit`, what the tray's Quit
+//! does), given a few seconds, then ended (SIGTERM); `--force` kills one that still won't stop. For xe-control's
 //! Stop button. Nothing of the app's is touched: its files and what it saved stay.
 
 use crate::manifest;
+use crate::platform;
 use anyhow::{Result, bail};
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -26,7 +26,7 @@ pub fn command(id: &str, json: bool, force: bool) -> Result<()> {
     let terminated = left.clone();
     if !left.is_empty() {
         for &pid in &left {
-            unsafe { libc::kill(pid as i32, libc::SIGTERM) };
+            platform::terminate(pid, false);
         }
         left = wait_gone(&left, TERMINATED);
     }
@@ -34,7 +34,7 @@ pub fn command(id: &str, json: bool, force: bool) -> Result<()> {
     if !left.is_empty() && force {
         killed = left.clone();
         for &pid in &left {
-            unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+            platform::terminate(pid, true);
         }
         left = wait_gone(&left, KILLED);
     }
@@ -53,17 +53,14 @@ pub fn command(id: &str, json: bool, force: bool) -> Result<()> {
     Ok(())
 }
 
-/// Asks one process of the app to quit through its control socket (the profile's, when it runs one; a development
-/// run's socket has another name, so both are tried). True when it answered.
+/// Asks one process of the app to quit through its control channel (the profile's, when it runs one; a development
+/// run's channel has another name, so both are tried: platform.rs). True when it answered.
 fn ask_quit(id: &str, pid: u32) -> bool {
-    let profile = std::fs::read(format!("/proc/{pid}/cmdline")).ok().and_then(|c| {
-        c.split(|&b| b == 0).filter_map(|a| std::str::from_utf8(a).ok()).find_map(|a| a.strip_prefix("--profile=").map(String::from))
-    });
-    [false, true].into_iter().any(|dev| crate::launch::control_path(id, dev, profile.as_deref()).is_ok_and(|p| send_quit(&p)))
+    platform::control_paths_of(id, pid).iter().any(|p| send_quit(p))
 }
 
 fn send_quit(path: &Path) -> bool {
-    let Ok(mut conn) = UnixStream::connect(path) else { return false };
+    let Ok(mut conn) = platform::control_connect(path) else { return false };
     let _ = conn.set_read_timeout(Some(Duration::from_secs(5)));
     let _ = conn.set_write_timeout(Some(Duration::from_secs(5)));
     if conn.write_all(b"{\"cmd\":\"app.quit\"}\n").is_err() {
@@ -78,7 +75,7 @@ fn send_quit(path: &Path) -> bool {
 fn wait_gone(pids: &[u32], wait: Duration) -> Vec<u32> {
     let deadline = Instant::now() + wait;
     loop {
-        let left: Vec<u32> = pids.iter().copied().filter(|pid| Path::new(&format!("/proc/{pid}")).exists()).collect();
+        let left: Vec<u32> = pids.iter().copied().filter(|&pid| platform::process_alive(pid)).collect();
         if left.is_empty() || Instant::now() >= deadline {
             return left;
         }

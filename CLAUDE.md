@@ -2,7 +2,31 @@
 
 Desktop apps built with phpxe (and xepress): one executable file per app. Rust launcher (launcher/, tao + wry, the OS
 webview: WebKitGTK 4.1 on Linux) + PHP's built-in server + a PHP library (php/src, composer
-`acidtumbleweed/phpxe-desktop`). Linux first; Windows/macOS later. README.md has the map and every manifest key.
+`acidtumbleweed/phpxe-desktop`). Linux first; Windows under way (below); macOS later. README.md has the map and every
+manifest key.
+
+- **Where the systems differ = `platform/`** (`mod.rs` picks `unix.rs` or `windows.rs`; the same functions on both):
+  the control channel (`control_listen/connect/close`, `ControlListener/Stream`, `CONTROL_EXT`, `control_paths_of`),
+  private files and dirs (`private_dir`, `create_private`, `make_executable`, `file_mode`), `is_admin`,
+  `trusted_program`, `random_bytes`, `exec` (Unix exec; Windows: run the child, pass its exit code, Ctrl-C left to it),
+  `replace_file` (rename; Windows moves an open target aside first), `shell` (`sh -c` / `cmd /C`), `quiet` (Windows:
+  CREATE_NO_WINDOW for helper commands), the PHP server's lifetime (`server_command`/`server_started`/`stop_server`:
+  Linux setpgid + PDEATHSIG + SIGTERM/SIGKILL of the group; Windows a job object that kills on close), processes
+  (`process_alive`, `process_start`, `terminate`), `OS`, `exe_name` (".exe"), `release_asset`. Nothing outside it
+  may `use std::os::unix`, `libc` or `windows_sys`. Windows-only there: `start_menu_dir`, `program_files`,
+  `shortcut` (.lnk via PowerShell), `add_to_user_path`, `run_at_login` (HKCU Run), `icon_file` (PNG → .ico).
+  **Windows control channel**: TCP on 127.0.0.1 (an ephemeral port) + a file `<hash>.control` in
+  `%LOCALAPPDATA%\phpxe-desktop\run` (lines: `127.0.0.1:port`, a 48-hex key, the label `id[@profile]`, the pid); a
+  client writes the key line first (`admit`, 5 s), anything else is dropped; `php/src/Desktop.php` does the same.
+  **Windows layout**: apps in `%LOCALAPPDATA%\phpxe-desktop\apps\<id>` (`<command>.exe`, `<id>.ico`), commands as
+  `bin\<command>.cmd` shims (the tool itself `bin\phpxe-desktop.exe`, the folder put on the user PATH), a Start Menu
+  `.lnk`, autostart = the Run key + `autostart\<id>.txt`; `--system` = `Program Files\phpxe-desktop`. No file types
+  yet. Runtimes: `bin\php.exe` + the DLLs beside it, `ext\php_<name>.dll`; target `x86_64-windows`
+  (`pack::target`, `fetch::target`). **Checks**: `cargo check --target x86_64-pc-windows-gnu --no-default-features`
+  must pass (gcc-mingw-w64 links it; the GUI build isn't ported yet: app.rs, tray.rs, rfd and gtk are WebKitGTK), and
+  CI's `windows` job runs the console launcher's unit tests + `tests/e2e-windows.ps1` (a static PHP from
+  dl.static-php.dev: runtime pack, a console app built, run, installed, stopped, uninstalled, `setup`). Wine doesn't
+  run in the dev container; the Windows file is only exercised in CI.
 
 - **One binary, two roles**: `main.rs` looks for a payload at the end of its own file (`payload::find`: trailer
   `[zip len u64 LE][sha256][PHPXEAP1]`): with one it's that app (`launch::app_main`), without it's the CLI (`cli.rs`).
@@ -68,10 +92,11 @@ webview: WebKitGTK 4.1 on Linux) + PHP's built-in server + a PHP library (php/sr
   openSUSE's own repositories); install.sh installs `video_pkgs` (and `have_video` checks the plugin files). **Settings for app windows** (`settings.rs`, ~/.config/phpxe-desktop/settings.json or $PHPXE_SETTINGS; edited by xe-control through `settings set/env`): `apply()` in main before any thread, only for an app or `run`; options dmabuf (auto = off with NVIDIA's driver: black/frozen video windows), compositing, hardwareVideo (GST ranks), backend, `env` (only `ENV_PREFIXES`); a variable already in the environment wins; `applied()` names are removed from PHP's environment (server.rs) so its children see the computer's own. A new option = a field + a `plan()` branch + `command` set + README table + xe-control. `info --json` = what xe-control shows (keep its keys stable; `apps` = `apps_json()`: installed apps' requires + PHP fit, from each file's manifest). Page → `window.phpxe` (`assets/bridge.js`, injected
   only on the app's origin, top frame) → ipc → `App::command`. WebKit gives the ipc handler to EVERY frame, so each
   window has a `key` (`Win.key`, put into bridge.js as `__KEY__`) and a message without it is dropped: a new bridge
-  call must go through `call()` (which sends `key`). PHP → control socket (`launch::control_path`: in
-  $XDG_RUNTIME_DIR, 0600, short name; JSON lines with the run's token; `app.activate` (a second start) and `app.quit`
-  (`phpxe-desktop stop <id> [--json] [--force]`, `stop.rs`: every process in `.running` asked through its socket (the
-  profile's from its cmdline), then SIGTERM, --force SIGKILL; xe-control's Stop) without one)
+  call must go through `call()` (which sends `key`). PHP → control channel (`launch::control_path`: on Linux a socket
+  in $XDG_RUNTIME_DIR, 0600, short name; Windows: see platform/; JSON lines with the run's token; `app.activate` (a
+  second start) and `app.quit` (`phpxe-desktop stop <id> [--json] [--force]`, `stop.rs`: every process in `.running`
+  asked through its channel (the profile's from its cmdline), then `platform::terminate` (SIGTERM, --force SIGKILL;
+  Windows TerminateProcess); xe-control's Stop) without one)
   → the same `App::command` with `trusted = true`. **A new command** = a branch in `App::command` + bridge.js (if
   pages get it) + `Desktop.php` (if PHP gets it) + README tables + the e2e app. Pages may never open files/programs
   (`shell.open` is http(s)/mailto for them); keep that line.
@@ -126,8 +151,8 @@ webview: WebKitGTK 4.1 on Linux) + PHP's built-in server + a PHP library (php/sr
   verifies it). `key new|public|endorse`, `sign`, `verify`, `build --sign`. Backup keys: `endorsed-by <key> <sig over "phpxe-desktop key
   endorsement v1\n<signer>\n">` lines in the .sig (from env PHPXE_SIGNING_ENDORSEMENTS + `<key file>.endorsements`,
   checked when signing); `verify` accepts a signer the given key endorsed. xe-market pins each app's keys.
-- **Install** (`install.rs`, Linux): copy + `~/.local/bin` symlink + .desktop (`exec_quote`) + hicolor icon + mime
-  XML, all listed in `installed.json` (+ the app's `name`, `requires` and `offers` (manifest: what it offers other apps by their id, e.g. xe-widget's
+- **Install** (`install.rs`; Linux: copy + `~/.local/bin` symlink + .desktop (`exec_quote`) + hicolor icon + mime
+  XML; Windows: copy + `.cmd` shim + .ico + Start Menu .lnk, `places_of` per system), all listed in `installed.json` (+ the app's `name`, `requires` and `offers` (manifest: what it offers other apps by their id, e.g. xe-widget's
   widgets, read without starting it), read by xe-market/xe-control/xe-widget; script.php writes the same) so `--uninstall` removes exactly those; **requires** (`requires.rs`: `phpxe-desktop` = the command on the
   PATH, else app ids via `installed_id`) is checked by `doctor` and noted at start, never fetched here (stores do); side copies of the command = `requires::stored()` in `<data>/phpxe-desktop/versions/<v>/` (`command_for` → first on the app's PATH + PHPXE_DESKTOP_COMMAND in `server::environment`; `info --json` `commands`); `--system` = /opt + /usr/local (root).
 - Tests (must stay green): `cd launcher && cargo test`; `tests/e2e.sh launcher/target/release/phpxe-desktop` (needs
@@ -138,8 +163,9 @@ webview: WebKitGTK 4.1 on Linux) + PHP's built-in server + a PHP library (php/sr
 - **Console apps** (`kind` console, `console.rs`): the entry `require`d by `php -r` (works inside a phar) with the
   launcher `exec`ing into PHP (same pid: signals, tty, exit code are PHP's). Cargo feature `gui` (default) = tao, wry,
   gtk, rfd, notify-rust, arboard, open + app.rs; `--no-default-features` = the console launcher (release asset
-  `phpxe-desktop-console-linux-<arch>`, `package::console_launcher`, env PHPXE_CONSOLE_LAUNCHER). GUI-only code is
-  `#[cfg(feature = "gui")]`; check both builds. Launcher options are `--phpxe-*` (`launch::split_options`; window
+  `phpxe-desktop-console-<os>-<arch>[.exe]` = `platform::release_asset`, `package::console_launcher`, env
+  PHPXE_CONSOLE_LAUNCHER). GUI-only code is `#[cfg(feature = "gui")]`; check both builds (and the Windows console
+  target). Launcher options are `--phpxe-*` (`launch::split_options`; window
   apps also take the bare ones). build.mode `script` = assets/script.php (its own unpack, version ranges and console
   install, kept in step with payload.rs, version.rs and install.rs) + a stored zip + the trailer.
 - **Background apps** (manifest `background`, `localApi`): `tray.rs` = our own StatusNotifierItem + com.canonical.dbusmenu
@@ -153,13 +179,14 @@ webview: WebKitGTK 4.1 on Linux) + PHP's built-in server + a PHP library (php/sr
   rule asks `App::tray_seen()` (`Tray::seen()`: shown at some point this run), not `has_tray()`; the icon registers again
   when a watcher is back and a second start shows the app meanwhile. A tray no panel ever showed still ends with the
   last window. Every end says why on stderr (`App::leaving`). `background.timer` = `get_path` every `minutes` on a thread (as `start_hook`). `autostart.rs` = XDG autostart (`--phpxe-background`, off =
-  `Hidden=true`, only removed with its marker). Local API: `server.rs` advert (0600, temp + rename, pid-checked removal)
-  + router.php (secret header, no `Origin`, only the prefixes; `PHPXE_LOCAL_API`) + `php/src/LocalApi.php`.
+  `Hidden=true`, only removed with its marker; Windows: the Run key). Local API: `server.rs` advert (0600, temp + rename,
+  pid-checked removal; Windows: `%LOCALAPPDATA%\phpxe-desktop\run\services`, no owner check) + router.php (secret
+  header, no `Origin`, only the prefixes; `PHPXE_LOCAL_API`) + `php/src/LocalApi.php`.
   e2e: `tests/e2e/background-session.sh` with `tray-host.py` (a stand-in watcher; needs python3 gi).
 - **Cache parts** (`cache.rs`, `phpxe-desktop cache <id> [--json] [--clear a,b]`, xe-control's Clean up): `copy`
   (versions/ + run/: clearing = a fresh unpack at the next start, xe-control's Repair), `web` (webview's `WEB_CACHE`
   folders), `logs`, `app:<path>` per manifest `cache` entry (`CacheEntry`; never a `CACHE_RESERVED` name; copied into
   installed.json, `declared()` re-checks it), `site` (the rest of webview/: sign-ins, settings; `keep`), `other`
   (`keep`). Nothing clears while a version folder is `in_use`; paths never leave the cache folder. `info --json` apps
-  carry `icon` (the installed hicolor file), `running` and `fileFound`.
+  carry `icon` (the installed hicolor file; the .ico on Windows), `running` and `fileFound`.
 - Keep the release launcher small (profile.release: opt-level s, lto, strip, panic abort); it's in every app.

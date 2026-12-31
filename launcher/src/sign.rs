@@ -113,15 +113,14 @@ pub fn new_key(file: &Path) -> Result<String> {
         bail!("{} already exists: a key you replace can't sign updates people will trust", file.display());
     }
     let mut seed = [0u8; 32];
-    fs::File::open("/dev/urandom")?.read_exact(&mut seed)?;
+    crate::platform::random_bytes(&mut seed)?;
     let key = SigningKey::from_bytes(&seed);
     if let Some(d) = file.parent() {
         fs::create_dir_all(d).with_context(|| format!("can't create {}: is it the right folder, and yours to write?", d.display()))?;
     }
     {
-        use std::os::unix::fs::OpenOptionsExt;
         use std::io::Write;
-        let mut f = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(file)
+        let mut f = crate::platform::create_private(file, true)
             .with_context(|| format!("can't write {}: is it the right folder, and yours to write?", file.display()))?;
         writeln!(f, "{}", hex::encode(seed))?;
     }

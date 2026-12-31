@@ -7,7 +7,6 @@ use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc;
@@ -52,7 +51,7 @@ pub struct Config {
     /// The path the first window opens.
     pub start: String,
     pub control: PathBuf,
-    pub control_listener: UnixListener,
+    pub control_listener: crate::platform::ControlListener,
     /// Started at login: no window until asked (where there's a tray).
     pub background: bool,
     /// `--phpxe-profile=<name>`: a separate instance (its own WM class, web storage and icon).
@@ -290,7 +289,7 @@ pub fn run(config: Config) -> ! {
             app.windows.clear();
             app.tray = None;
             app.server.stop();
-            let _ = std::fs::remove_file(&control);
+            crate::platform::control_close(&control);
             // Leave now: GTK's loop only looks at ControlFlow::Exit when another event comes, and with every window
             // gone none may ever come (the window stayed on screen and the launcher never ended).
             std::process::exit(0);
@@ -1627,23 +1626,13 @@ mod tests {
 
 // region Control socket
 
-/// The socket PHP (and a second start of the app) talks through: only this user can open it (0600), and every
-/// command but "app.activate" (a second start) and "app.quit" (`phpxe-desktop stop`, xe-control's Stop) needs the
-/// run's token: those two do what the user's own desktop can do anyway, show the app or end it.
-pub fn control_listener(path: &Path) -> Result<UnixListener> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let _ = std::fs::remove_file(path);
-    let l = UnixListener::bind(path).with_context(|| format!("can't open {}", path.display()))?;
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
-    Ok(l)
-}
-
-fn control_thread(listener: UnixListener, token: String, proxy: EventLoopProxy<UserEvent>) {
+/// The channel PHP (and a second start of the app) talks through (platform.rs: a socket only this user can open, or
+/// a port with a key only this user can read): every command but "app.activate" (a second start) and "app.quit"
+/// (`phpxe-desktop stop`, xe-control's Stop) needs the run's token: those two do what the user's own desktop can do
+/// anyway, show the app or end it.
+fn control_thread(listener: crate::platform::ControlListener, token: String, proxy: EventLoopProxy<UserEvent>) {
     std::thread::spawn(move || {
-        for conn in listener.incoming().flatten() {
+        for conn in listener.incoming() {
             let (token, proxy) = (token.clone(), proxy.clone());
             std::thread::spawn(move || {
                 let _ = serve(conn, &token, &proxy);
@@ -1652,7 +1641,7 @@ fn control_thread(listener: UnixListener, token: String, proxy: EventLoopProxy<U
     });
 }
 
-fn serve(conn: UnixStream, token: &str, proxy: &EventLoopProxy<UserEvent>) -> Result<()> {
+fn serve(conn: crate::platform::ControlStream, token: &str, proxy: &EventLoopProxy<UserEvent>) -> Result<()> {
     let mut reader = BufReader::new(conn.try_clone()?);
     let mut writer = conn;
     let mut line = String::new();
@@ -1686,7 +1675,7 @@ fn serve(conn: UnixStream, token: &str, proxy: &EventLoopProxy<UserEvent>) -> Re
 
 /// A second start: hands its arguments to the running app. True when one was running.
 pub fn activate_running(path: &Path, args: &[String]) -> bool {
-    let Ok(mut conn) = UnixStream::connect(path) else { return false };
+    let Ok(mut conn) = crate::platform::control_connect(path) else { return false };
     let _ = conn.set_read_timeout(Some(Duration::from_secs(10)));
     let files: Vec<String> = args.iter().map(|a| if a.starts_with('-') { a.clone() } else { std::fs::canonicalize(a).map(|p| p.to_string_lossy().to_string()).unwrap_or_else(|_| a.clone()) }).collect();
     if conn.write_all(format!("{}\n", json!({"cmd": "app.activate", "args": {"args": files}})).as_bytes()).is_err() {

@@ -9,6 +9,7 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
+#[cfg(any(unix, feature = "gui"))]
 use std::process::{Command, Stdio};
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -55,6 +56,11 @@ fn places(m: &Manifest, system: bool) -> Places2 {
     places_of(&m.id, system)
 }
 
+/// Where an installed app's pieces go. Linux: ~/.local/share/phpxe-desktop/apps/<id> (the file), ~/.local/bin (the
+/// command), the XDG applications, icons and mime folders; for everyone /opt/phpxe-desktop, /usr/local/bin and
+/// /usr/local/share. Windows: %LOCALAPPDATA%\phpxe-desktop\apps\<id> (the file and its icon), …\bin (the command,
+/// a .cmd), the Start Menu's Programs folder; for everyone under Program Files and the shared Start Menu.
+#[cfg(unix)]
 fn places_of(id: &str, system: bool) -> Places2 {
     if system {
         let share = PathBuf::from("/usr/local/share");
@@ -74,6 +80,23 @@ fn places_of(id: &str, system: bool) -> Places2 {
         applications: share.join("applications"),
         icons: share.join("icons/hicolor"),
         mime: share.join("mime"),
+    }
+}
+
+#[cfg(windows)]
+fn places_of(id: &str, system: bool) -> Places2 {
+    let root = if system {
+        crate::platform::program_files().join("phpxe-desktop")
+    } else {
+        dirs::data_local_dir().unwrap_or_else(std::env::temp_dir).join("phpxe-desktop")
+    };
+    let base = root.join("apps").join(id);
+    Places2 {
+        bin: root.join("bin"),
+        applications: crate::platform::start_menu_dir(system).unwrap_or_else(|_| root.join("menu")),
+        icons: base.clone(),
+        mime: base.clone(),
+        base,
     }
 }
 
@@ -113,7 +136,7 @@ pub fn all_installed() -> Vec<Installed> {
 }
 
 fn is_root() -> bool {
-    unsafe { libc::geteuid() == 0 }
+    crate::platform::is_admin()
 }
 
 pub fn install(m: &Manifest, file: &Path, app: &Places, php: &Php, system: bool) -> Result<PathBuf> {
@@ -126,26 +149,17 @@ pub fn install(m: &Manifest, file: &Path, app: &Places, php: &Php, system: bool)
     fs::create_dir_all(&p.base).with_context(|| format!("can't create {}", p.base.display()))?;
 
     // The file itself.
-    let target = p.base.join(&command);
+    let target = p.base.join(crate::platform::exe_name(&command));
     if fs::canonicalize(file).ok() != fs::canonicalize(&target).ok() {
         let tmp = p.base.join(format!(".{command}.partial"));
         fs::copy(file, &tmp).with_context(|| format!("can't copy to {}", tmp.display()))?;
-        set_mode(&tmp, 0o755)?;
-        fs::rename(&tmp, &target)?;
+        crate::platform::make_executable(&tmp)?;
+        crate::platform::replace_file(&tmp, &target)?;
     }
 
     // The command.
     fs::create_dir_all(&p.bin)?;
-    let link = p.bin.join(&command);
-    if let Ok(meta) = fs::symlink_metadata(&link) {
-        let ours = meta.file_type().is_symlink() && fs::read_link(&link).map(|t| t.starts_with(&p.base)).unwrap_or(false);
-        if !ours {
-            bail!("{} already exists and isn't this app's: set install.command to another name", link.display());
-        }
-        fs::remove_file(&link)?;
-    }
-    std::os::unix::fs::symlink(&target, &link)?;
-    files.push(link.clone());
+    files.push(link_command(&p, &command, &target)?);
 
     if m.is_console() {
         let record = Installed { id: m.id.clone(), version: m.version.clone(), file: target.clone(), system, files, kind: m.kind.clone(), command: command.clone(), name: m.name.clone(), requires: m.requires.clone(), offers: m.offers.clone(), cache: m.cache.clone() };
@@ -153,14 +167,16 @@ pub fn install(m: &Manifest, file: &Path, app: &Places, php: &Php, system: bool)
         if let Some(script) = &m.install.after_install {
             hook(m, app, php, script, "after install");
         }
-        if !system && !path_has(&p.bin) {
-            eprintln!("Note: {} isn't on your PATH, so the command `{command}` only works by its full path.", p.bin.display());
+        if !system {
+            path_note(&p.bin, &command, "");
         }
         return Ok(target);
     }
 
-    // The icon.
+    // The icon: in the hicolor theme under its id (Linux), or a .ico beside the file (Windows).
+    #[cfg(unix)]
     let mut icon_name = None;
+    #[cfg(unix)]
     if let Some(icon) = &m.window.icon {
         let src = app.app.join(icon);
         let (dir, ext) = if icon.to_lowercase().ends_with(".svg") {
@@ -175,9 +191,23 @@ pub fn install(m: &Manifest, file: &Path, app: &Places, php: &Php, system: bool)
         files.push(to);
         icon_name = Some(m.id.clone());
     }
+    #[cfg(windows)]
+    let mut icon_file = None;
+    #[cfg(windows)]
+    if let Some(icon) = m.window.icon.as_ref().filter(|i| !i.to_lowercase().ends_with(".svg")) {
+        let to = p.icons.join(format!("{}.ico", m.id));
+        match crate::platform::icon_file(&app.app.join(icon), &to) {
+            Ok(()) => {
+                files.push(to.clone());
+                icon_file = Some(to);
+            }
+            Err(e) => eprintln!("Note: the icon {icon} can't be used for the menu entry: {e:#}"),
+        }
+    }
 
-    // Its own file types.
+    // Its own file types (Linux: shared-mime-info; Windows: not registered yet).
     let mut mime_types = m.install.mime_types.clone();
+    #[cfg(unix)]
     if !m.install.types.is_empty() {
         let mut xml = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<mime-info xmlns=\"http://www.freedesktop.org/standards/shared-mime-info\">\n");
         for t in &m.install.types {
@@ -199,31 +229,41 @@ pub fn install(m: &Manifest, file: &Path, app: &Places, php: &Php, system: bool)
     }
 
     // The menu entry.
-    let field = |s: &str| s.replace(['\n', '\r'], " ");
-    let mut entry = format!(
-        "[Desktop Entry]\nType=Application\nName={}\nExec={}{}\nTerminal=false\nStartupWMClass={}\nX-Phpxe-Desktop-Version={}\n",
-        field(&m.name),
-        exec_quote(&target),
-        if mime_types.is_empty() { "" } else { " %F" },
-        m.id,
-        field(&m.version)
-    );
-    if !m.description.is_empty() {
-        entry += &format!("Comment={}\n", field(&m.description));
+    #[cfg(windows)]
+    {
+        let _ = &mut mime_types;
+        let lnk = p.applications.join(format!("{}.lnk", m.name.replace(['\\', '/', ':', '*', '?', '"', '<', '>', '|', '\n', '\r'], "-").trim()));
+        crate::platform::shortcut(&lnk, &target, "", icon_file.as_deref(), &m.description)?;
+        files.push(lnk);
     }
-    if let Some(i) = &icon_name {
-        entry += &format!("Icon={i}\n");
+    #[cfg(unix)]
+    {
+        let field = |s: &str| s.replace(['\n', '\r'], " ");
+        let mut entry = format!(
+            "[Desktop Entry]\nType=Application\nName={}\nExec={}{}\nTerminal=false\nStartupWMClass={}\nX-Phpxe-Desktop-Version={}\n",
+            field(&m.name),
+            exec_quote(&target),
+            if mime_types.is_empty() { "" } else { " %F" },
+            m.id,
+            field(&m.version)
+        );
+        if !m.description.is_empty() {
+            entry += &format!("Comment={}\n", field(&m.description));
+        }
+        if let Some(i) = &icon_name {
+            entry += &format!("Icon={i}\n");
+        }
+        let categories = if m.install.categories.is_empty() { vec!["Utility".to_string()] } else { m.install.categories.clone() };
+        entry += &format!("Categories={};\n", categories.join(";"));
+        if !mime_types.is_empty() {
+            entry += &format!("MimeType={};\n", mime_types.join(";"));
+        }
+        let desktop = p.applications.join(format!("{}.desktop", m.id));
+        fs::create_dir_all(&p.applications)?;
+        fs::write(&desktop, entry)?;
+        crate::platform::make_executable(&desktop)?;
+        files.push(desktop);
     }
-    let categories = if m.install.categories.is_empty() { vec!["Utility".to_string()] } else { m.install.categories.clone() };
-    entry += &format!("Categories={};\n", categories.join(";"));
-    if !mime_types.is_empty() {
-        entry += &format!("MimeType={};\n", mime_types.join(";"));
-    }
-    let desktop = p.applications.join(format!("{}.desktop", m.id));
-    fs::create_dir_all(&p.applications)?;
-    fs::write(&desktop, entry)?;
-    set_mode(&desktop, 0o755)?;
-    files.push(desktop);
 
     refresh(&p);
     let record = Installed { id: m.id.clone(), version: m.version.clone(), file: target.clone(), system, files, kind: m.kind.clone(), command: command.clone(), name: m.name.clone(), requires: m.requires.clone(), offers: m.offers.clone(), cache: m.cache.clone() };
@@ -238,10 +278,57 @@ pub fn install(m: &Manifest, file: &Path, app: &Places, php: &Php, system: bool)
     if let Some(script) = &m.install.after_install {
         hook(m, app, php, script, "after install");
     }
-    if !system && !path_has(&p.bin) {
-        eprintln!("Note: {} isn't on your PATH, so the command `{command}` only works by its full path (the menu entry works).", p.bin.display());
+    if !system {
+        path_note(&p.bin, &command, " (the menu entry works)");
     }
     Ok(target)
+}
+
+/// The command in `bin` that runs the app: a symlink (Linux), or a .cmd that calls the file (Windows, where a
+/// symlink needs special rights). One that's there and isn't this app's stays, and the install fails.
+#[cfg(unix)]
+fn link_command(p: &Places2, command: &str, target: &Path) -> Result<PathBuf> {
+    let link = p.bin.join(command);
+    if let Ok(meta) = fs::symlink_metadata(&link) {
+        let ours = meta.file_type().is_symlink() && fs::read_link(&link).map(|t| t.starts_with(&p.base)).unwrap_or(false);
+        if !ours {
+            bail!("{} already exists and isn't this app's: set install.command to another name", link.display());
+        }
+        fs::remove_file(&link)?;
+    }
+    std::os::unix::fs::symlink(target, &link)?;
+    Ok(link)
+}
+
+#[cfg(windows)]
+fn link_command(p: &Places2, command: &str, target: &Path) -> Result<PathBuf> {
+    let link = p.bin.join(format!("{command}.cmd"));
+    if link.exists() {
+        let ours = fs::read_to_string(&link).map(|t| t.contains(&*p.base.to_string_lossy())).unwrap_or(false);
+        if !ours {
+            bail!("{} already exists and isn't this app's: set install.command to another name", link.display());
+        }
+    }
+    fs::write(&link, format!("@echo off\r\n\"{}\" %*\r\n", target.display()))?;
+    Ok(link)
+}
+
+/// After an install for this user: is the command reachable by name? Linux says how (the shell's PATH is the
+/// person's to set); Windows adds the folder to the user's PATH for new terminals.
+#[cfg(unix)]
+fn path_note(bin: &Path, command: &str, more: &str) {
+    if !path_has(bin) {
+        eprintln!("Note: {} isn't on your PATH, so the command `{command}` only works by its full path{more}.", bin.display());
+    }
+}
+
+#[cfg(windows)]
+fn path_note(bin: &Path, command: &str, _more: &str) {
+    match crate::platform::add_to_user_path(bin) {
+        Ok(true) => eprintln!("Note: {} is on your PATH from the next terminal you open: the command `{command}` works there.", bin.display()),
+        Ok(false) => {}
+        Err(e) => eprintln!("Note: {} couldn't be added to your PATH ({e:#}), so the command `{command}` only works by its full path.", bin.display()),
+    }
 }
 
 pub fn uninstall(m: &Manifest, app: &Places, php: Option<&Php>, purge: bool) -> Result<()> {
@@ -261,7 +348,7 @@ pub fn uninstall(m: &Manifest, app: &Places, php: Option<&Php>, purge: bool) -> 
     }
     let p = places(m, rec.system);
     for f in &rec.files {
-        let _ = fs::remove_file(f);
+        let _ = crate::platform::remove_file(f);
     }
     if !rec.system {
         crate::autostart::remove(m);
@@ -363,6 +450,7 @@ fn hook(m: &Manifest, app: &Places, php: &Php, script: &str, when: &str) {
         c.env(k, v);
     }
     c.env("PHPXE_DESKTOP", "0").env("PHPXE_HOOK", when);
+    crate::platform::quiet(&mut c);
     match c.status() {
         Ok(s) if s.success() => {}
         Ok(s) => eprintln!("Warning: the {when} script ({script}) failed ({s})"),
@@ -370,6 +458,8 @@ fn hook(m: &Manifest, app: &Places, php: &Php, script: &str, when: &str) {
     }
 }
 
+/// Tells the desktop about new entries, types and icons (Linux; the Start Menu watches its folder itself).
+#[cfg(unix)]
 fn refresh(p: &Places2) {
     let quiet = |cmd: &str, args: &[&Path]| {
         let _ = Command::new(cmd).args(args).stdout(Stdio::null()).stderr(Stdio::null()).status();
@@ -381,12 +471,10 @@ fn refresh(p: &Places2) {
     let _ = Command::new("gtk-update-icon-cache").arg("-q").arg("-t").arg("-f").arg(&p.icons).stdout(Stdio::null()).stderr(Stdio::null()).status();
 }
 
-fn set_mode(p: &Path, mode: u32) -> Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(p, fs::Permissions::from_mode(mode))?;
-    Ok(())
-}
+#[cfg(windows)]
+fn refresh(_: &Places2) {}
 
+#[cfg(unix)]
 fn path_has(dir: &Path) -> bool {
     std::env::var_os("PATH").map(|p| std::env::split_paths(&p).any(|d| d == dir)).unwrap_or(false)
 }
@@ -409,6 +497,7 @@ pub fn exec_quote(p: &Path) -> String {
     out.replace('\\', "\\\\")
 }
 
+#[cfg(any(unix, test))]
 fn xml_escape(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }

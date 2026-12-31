@@ -1,0 +1,114 @@
+<#
+End-to-end check of the console launcher on Windows (CI runs it on windows-latest with the PHP it downloads): the
+tool's own commands, a runtime packed from a php.exe, a console app made, built, run, installed (installed.json, the
+.cmd command), stopped and uninstalled, and the tool's own setup. Window apps wait for the Windows window layer.
+
+    tests\e2e-windows.ps1 -Launcher launcher\target\release\phpxe-desktop.exe -Php C:\php\php.exe
+#>
+param(
+    [Parameter(Mandatory = $true)][string]$Launcher,
+    [Parameter(Mandatory = $true)][string]$Php
+)
+$ErrorActionPreference = 'Continue'
+$script:passed = 0
+$script:code = 0
+$Launcher = (Resolve-Path $Launcher).Path
+$Php = (Resolve-Path $Php).Path
+
+function Check([string]$Name, [bool]$Condition, [string]$Detail = '') {
+    if ($Condition) {
+        $script:passed++
+        Write-Host "ok  $Name"
+    } else {
+        Write-Host "FAIL $Name"
+        if ($Detail) { Write-Host $Detail }
+        exit 1
+    }
+}
+
+# Runs a program with arguments; its output (both streams) comes back, its exit code is left in $code.
+function Run([string]$Exe, [string[]]$Arguments) {
+    $out = & $Exe @Arguments 2>&1 | Out-String
+    $script:code = $LASTEXITCODE
+    return $out
+}
+
+$work = Join-Path $env:TEMP "pxd-e2e-$PID"
+New-Item -ItemType Directory -Force -Path $work | Out-Null
+
+# region The tool
+$out = Run $Launcher @('version')
+Check 'version' (($code -eq 0) -and ($out -match 'phpxe-desktop \d+\.\d+\.\d+ \(console launcher')) $out
+
+$out = Run $Launcher @('info', '--json')
+Check 'info --json runs' ($code -eq 0) $out
+$info = $out | ConvertFrom-Json
+Check 'info names the Windows target' ($info.target -eq 'x86_64-windows') $out
+Check 'info has no video packages to install' ($info.video.lacking.Count -eq 0) $out
+
+$out = Run $Launcher @('doctor')
+Check 'doctor runs' ($out -match 'phpxe-desktop') $out
+# endregion
+
+# region A runtime from php.exe
+$out = Run $Launcher @('runtime', 'pack', $Php, '--name', 'e2e-win')
+Check 'runtime pack php.exe' (($code -eq 0) -and ($out -match 'Packed PHP 8\.')) $out
+$out = Run $Launcher @('runtime', 'list')
+Check 'runtime list shows it' ($out -match 'e2e-win') $out
+# endregion
+
+# region A console app: new, build, run
+$app = Join-Path $work 'notes'
+$out = Run $Launcher @('new', $app, '--template', 'console')
+Check 'new --template console' (($code -eq 0) -and (Test-Path (Join-Path $app 'phpxe-desktop.json'))) $out
+
+$out = Run $Launcher @('build', $app, '--runtime', 'e2e-win')
+$exe = Join-Path $app 'dist\notes.exe'
+Check 'build makes dist\notes.exe' (($code -eq 0) -and (Test-Path $exe)) $out
+
+$out = Run $exe @('add', 'buy milk')
+Check 'the built app runs (add)' ($code -eq 0) $out
+$out = Run $exe @('list')
+Check 'the built app runs (list)' (($code -eq 0) -and ($out -match 'buy milk')) $out
+$out = Run $exe @('--phpxe-help')
+Check 'the launcher options of a console app' ($out -match 'phpxe') $out
+# endregion
+
+# region Install, stop, uninstall
+$out = Run $exe @('--phpxe-install')
+$base = Join-Path $env:LOCALAPPDATA 'phpxe-desktop\apps\com.example.notes'
+$cmd = Join-Path $env:LOCALAPPDATA 'phpxe-desktop\bin\notes.cmd'
+Check '--phpxe-install writes installed.json' (($code -eq 0) -and (Test-Path (Join-Path $base 'installed.json'))) $out
+Check '--phpxe-install copies the file' (Test-Path (Join-Path $base 'notes.exe')) $out
+Check '--phpxe-install writes the command' (Test-Path $cmd) $out
+$out = Run $cmd @('list')
+Check 'the installed command runs' (($code -eq 0) -and ($out -match 'buy milk')) $out
+
+$out = Run $Launcher @('info', '--json')
+$info = $out | ConvertFrom-Json
+Check 'info lists the installed app' (@($info.apps | Where-Object { $_.id -eq 'com.example.notes' }).Count -eq 1) $out
+
+$out = Run $Launcher @('stop', 'com.example.notes')
+Check 'stop says it is not running' ($out -match "isn't running") $out
+
+$out = Run $exe @('--phpxe-uninstall')
+Check '--phpxe-uninstall removes it' (($code -eq 0) -and -not (Test-Path $cmd) -and -not (Test-Path (Join-Path $base 'installed.json'))) $out
+# endregion
+
+# region The tool's own setup
+$binDir = Join-Path $env:LOCALAPPDATA 'phpxe-desktop\bin'
+$installed = Join-Path $binDir 'phpxe-desktop.exe'
+$out = Run $Launcher @('setup')
+Check 'setup installs the command' (($code -eq 0) -and (Test-Path $installed)) $out
+$userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+Check 'setup puts the folder on the user PATH' ((($userPath -split ';') | ForEach-Object { $_.TrimEnd('\\') }) -contains $binDir.TrimEnd('\\')) $userPath
+$out = Run $installed @('version')
+Check 'the installed command runs' ($out -match 'phpxe-desktop') $out
+$out = Run $Launcher @('setup', '--uninstall')
+Check 'setup --uninstall removes it' (($code -eq 0) -and -not (Test-Path $installed)) $out
+# endregion
+
+$out = Run $Launcher @('runtime', 'remove', 'e2e-win')
+Check 'runtime remove' ($code -eq 0) $out
+Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
+Write-Host "All passed ($script:passed checks)."

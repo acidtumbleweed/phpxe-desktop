@@ -18,6 +18,7 @@ mod manifest;
 mod pack;
 mod package;
 mod payload;
+mod platform;
 mod requires;
 mod runtime;
 mod server;

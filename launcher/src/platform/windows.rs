@@ -1,0 +1,478 @@
+//! Windows: see mod.rs for what each function is for. An app's control channel is a port on 127.0.0.1 whose number
+//! and key sit in a file only this user can read (%LOCALAPPDATA%); the PHP server lives in a job object that ends it
+//! with the launcher; menu entries are Start Menu shortcuts, made through PowerShell's shell object, and the user's
+//! PATH is set the same way.
+
+use anyhow::{Context, Result, bail};
+use std::fs;
+use std::io::{self, Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::os::windows::io::AsRawHandle;
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::OnceLock;
+use std::time::Duration;
+use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, STILL_ACTIVE};
+use windows_sys::Win32::Security::Cryptography::{BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom};
+use windows_sys::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
+use windows_sys::Win32::System::Console::SetConsoleCtrlHandler;
+use windows_sys::Win32::System::JobObjects::{
+    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+    SetInformationJobObject,
+};
+use windows_sys::Win32::System::Threading::{
+    GetCurrentProcess, GetExitCodeProcess, GetProcessTimes, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, TerminateProcess,
+};
+
+/// What a control channel's file is called: a text file with the port, the key, the app and the pid.
+pub const CONTROL_EXT: &str = "control";
+
+/// A connection on an app's control channel.
+pub type ControlStream = TcpStream;
+
+/// A child that must not open a console window of its own.
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// An app's open control channel: a port on 127.0.0.1. Any local program could connect to a port, so the first line
+/// a caller sends must be the channel's key, which only this user can read.
+pub struct ControlListener {
+    listener: TcpListener,
+    key: String,
+}
+
+impl ControlListener {
+    /// Every connection that knew the key, as it comes, for as long as the channel is open.
+    pub fn incoming(&self) -> impl Iterator<Item = ControlStream> + '_ {
+        self.listener.incoming().flatten().filter_map(|s| self.admit(s))
+    }
+
+    fn admit(&self, mut s: TcpStream) -> Option<TcpStream> {
+        let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
+        let mut line = Vec::new();
+        let mut b = [0u8; 1];
+        // One byte at a time: nothing of the first command may be read ahead.
+        while line.len() < 200 && s.read(&mut b).ok()? == 1 && b[0] != b'\n' {
+            line.push(b[0]);
+        }
+        if line != self.key.as_bytes() {
+            return None;
+        }
+        let _ = s.set_read_timeout(None);
+        Some(s)
+    }
+}
+
+/// Opens the app's control channel: a free port, written with a fresh key, `label` (the app's id, with its profile)
+/// and this pid into the file at `path`.
+pub fn control_listen(path: &Path, label: &str) -> Result<ControlListener> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let listener = TcpListener::bind("127.0.0.1:0").context("can't open a local port for the app's control channel")?;
+    let port = listener.local_addr()?.port();
+    let mut k = [0u8; 24];
+    random_bytes(&mut k)?;
+    let key = hex::encode(k);
+    let mut f = create_private(path, false).with_context(|| format!("can't write {}", path.display()))?;
+    write!(f, "127.0.0.1:{port}\n{key}\n{label}\n{}\n", std::process::id())?;
+    Ok(ControlListener { listener, key })
+}
+
+/// Connects to the control channel described by the file at `path`, and says the key. A file left by a process
+/// that's gone is removed, and refused.
+pub fn control_connect(path: &Path) -> io::Result<ControlStream> {
+    let text = fs::read_to_string(path)?;
+    let mut lines = text.lines();
+    let bad = || io::Error::new(io::ErrorKind::InvalidData, "not a control file");
+    let addr: SocketAddr = lines.next().and_then(|a| a.parse().ok()).ok_or_else(bad)?;
+    let key = lines.next().ok_or_else(bad)?.to_string();
+    let _label = lines.next();
+    if let Some(pid) = lines.next().and_then(|p| p.parse::<u32>().ok())
+        && !process_alive(pid)
+    {
+        let _ = fs::remove_file(path);
+        return Err(io::Error::new(io::ErrorKind::ConnectionRefused, "the app isn't running"));
+    }
+    let mut s = TcpStream::connect_timeout(&addr, Duration::from_secs(2))?;
+    s.write_all(format!("{key}\n").as_bytes())?;
+    Ok(s)
+}
+
+/// Closes a control channel that this process opened: its file goes.
+pub fn control_close(path: &Path) {
+    let _ = fs::remove_file(path);
+}
+
+/// The control channels of one process of an app, for `phpxe-desktop stop`: every control file in the private
+/// folder naming that app and that pid.
+pub fn control_paths_of(id: &str, pid: u32) -> Vec<PathBuf> {
+    let Ok(dir) = private_dir() else { return vec![] };
+    let Ok(entries) = fs::read_dir(dir) else { return vec![] };
+    entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e == CONTROL_EXT))
+        .filter(|p| {
+            let Ok(text) = fs::read_to_string(p) else { return false };
+            let mut lines = text.lines().skip(2);
+            let label = lines.next().unwrap_or_default();
+            let (app, _profile) = label.split_once('@').unwrap_or((label, ""));
+            app == id && lines.next().and_then(|p| p.parse::<u32>().ok()) == Some(pid)
+        })
+        .collect()
+}
+
+/// This user's private folder for running apps: %LOCALAPPDATA%\phpxe-desktop\run (the profile folder is theirs
+/// alone).
+pub fn private_dir() -> Result<PathBuf> {
+    let dir = dirs::data_local_dir().context("there's no local application data folder")?.join("phpxe-desktop").join("run");
+    fs::create_dir_all(&dir)?;
+    Ok(dir)
+}
+
+/// Windows runs a program by its extension: nothing to do.
+pub fn make_executable(_p: &Path) -> io::Result<()> {
+    Ok(())
+}
+
+/// Creates a file for writing; `new` = it must not exist yet.
+pub fn create_private(path: &Path, new: bool) -> io::Result<fs::File> {
+    let mut o = fs::OpenOptions::new();
+    o.write(true);
+    if new { o.create_new(true) } else { o.create(true).truncate(true) };
+    o.open(path)
+}
+
+/// The mode a file gets when a build made here is unpacked on Linux: programs (no extension, .sh) 0755, the rest
+/// 0644.
+pub fn file_mode(meta: &fs::Metadata) -> u32 {
+    let _ = meta;
+    0o644
+}
+
+/// Is this process an elevated administrator (an installation for everyone)?
+pub fn is_admin() -> bool {
+    unsafe {
+        let mut token: HANDLE = std::ptr::null_mut();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+            return false;
+        }
+        let mut e: TOKEN_ELEVATION = std::mem::zeroed();
+        let mut len = 0u32;
+        let ok = GetTokenInformation(token, TokenElevation, &mut e as *mut _ as *mut _, size_of::<TOKEN_ELEVATION>() as u32, &mut len);
+        CloseHandle(token);
+        ok != 0 && e.TokenIsElevated != 0
+    }
+}
+
+/// A program this user can trust to run their app: a real file (the folders asked about are the user's own, or
+/// Program Files, which only administrators write).
+pub fn trusted_program(p: &Path) -> bool {
+    fs::canonicalize(p).map(|t| t.is_file()).unwrap_or(false)
+}
+
+/// Random bytes from the system.
+pub fn random_bytes(buf: &mut [u8]) -> io::Result<()> {
+    let status = unsafe { BCryptGenRandom(std::ptr::null_mut(), buf.as_mut_ptr(), buf.len() as u32, BCRYPT_USE_SYSTEM_PREFERRED_RNG) };
+    if status != 0 { Err(io::Error::other(format!("BCryptGenRandom failed ({status:#x})"))) } else { Ok(()) }
+}
+
+/// Runs the command in this process's place: it gets the console (Ctrl+C goes to it alone), and this process ends
+/// with its exit code. Returns only when it couldn't start.
+pub fn exec(c: &mut Command) -> io::Error {
+    unsafe {
+        SetConsoleCtrlHandler(None, 1);
+    }
+    match c.status() {
+        Ok(s) => std::process::exit(s.code().unwrap_or(1)),
+        Err(e) => e,
+    }
+}
+
+/// Puts `tmp` in `dest`'s place. A program that's running can't be overwritten, but it can be moved: it goes aside
+/// first (`.<name>.old-<pid>`, removed once nothing runs it any more).
+/// Removes a file, even the program that is running: Windows refuses to delete a running .exe but lets it be
+/// renamed, so one that won't go is moved into the temp folder as `<name>.old-<pid>` and left there.
+pub fn remove_file(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if path.exists() => {
+            let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            fs::rename(path, std::env::temp_dir().join(format!("{name}.old-{}", std::process::id()))).map_err(|_| e)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+pub fn replace_file(tmp: &Path, dest: &Path) -> io::Result<()> {
+    let name = dest.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    if let (Some(dir), true) = (dest.parent(), dest.exists()) {
+        let aside = dir.join(format!(".{name}.old-{}", std::process::id()));
+        fs::rename(dest, &aside)?;
+        if let Err(e) = fs::rename(tmp, dest) {
+            let _ = fs::rename(&aside, dest);
+            return Err(e);
+        }
+        if let Ok(entries) = fs::read_dir(dir) {
+            for e in entries.flatten() {
+                if e.file_name().to_string_lossy().starts_with(&format!(".{name}.old-")) {
+                    let _ = fs::remove_file(e.path());
+                }
+            }
+        }
+        return Ok(());
+    }
+    fs::rename(tmp, dest)
+}
+
+/// A command line for the system's shell (cmd.exe), passed through as typed.
+pub fn shell(cmd: &str) -> Command {
+    let mut c = Command::new("cmd");
+    c.raw_arg(format!("/C {cmd}"));
+    c
+}
+
+/// A helper program that must not open a console window of its own.
+pub fn quiet(c: &mut Command) {
+    c.creation_flags(CREATE_NO_WINDOW);
+}
+
+/// Prepares the PHP server's command: no console window.
+pub fn server_command(c: &mut Command) {
+    quiet(c);
+}
+
+/// The PHP server has started: it joins the launcher's job object, which ends it when the launcher ends, however
+/// the launcher ends.
+pub fn server_started(child: &Child) {
+    let job = job();
+    if !job.is_null() {
+        unsafe {
+            AssignProcessToJobObject(job, child.as_raw_handle() as HANDLE);
+        }
+    }
+}
+
+/// The one job object of this process, made the first time it's asked for and kept open for as long as the process
+/// runs (closing it would end the servers in it).
+fn job() -> HANDLE {
+    static JOB: OnceLock<usize> = OnceLock::new();
+    *JOB.get_or_init(|| unsafe {
+        let h = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+        if h.is_null() {
+            return 0;
+        }
+        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        SetInformationJobObject(h, JobObjectExtendedLimitInformation, &info as *const _ as *const _, size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32);
+        h as usize
+    }) as HANDLE
+}
+
+/// Ends the PHP server (PHP's server on Windows has no worker processes: it's one process).
+pub fn stop_server(child: &mut Child) {
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// A handle to a process, if it exists and may be looked at.
+fn open(pid: u32, access: u32) -> Option<HANDLE> {
+    let h = unsafe { OpenProcess(access, 0, pid) };
+    if h.is_null() { None } else { Some(h) }
+}
+
+/// Is there a process with this pid?
+pub fn process_alive(pid: u32) -> bool {
+    let Some(h) = open(pid, PROCESS_QUERY_LIMITED_INFORMATION) else { return false };
+    let mut code = 0u32;
+    let alive = unsafe { GetExitCodeProcess(h, &mut code) != 0 && code == STILL_ACTIVE as u32 };
+    unsafe { CloseHandle(h) };
+    alive
+}
+
+/// A process's start time (100 ns units since 1601): with the pid it names one process for good, where a pid alone
+/// is given out again to some other process once this one is gone.
+pub fn process_start(pid: u32) -> Option<u64> {
+    let h = open(pid, PROCESS_QUERY_LIMITED_INFORMATION)?;
+    let mut t: [FILETIME; 4] = unsafe { std::mem::zeroed() };
+    let ok = unsafe { GetProcessTimes(h, &mut t[0], &mut t[1], &mut t[2], &mut t[3]) != 0 };
+    unsafe { CloseHandle(h) };
+    ok.then(|| ((t[0].dwHighDateTime as u64) << 32) | t[0].dwLowDateTime as u64)
+}
+
+/// Ends a process. Windows has no polite signal for a program without a console (the app was asked through its
+/// control channel first): asked or forced, it's terminated.
+pub fn terminate(pid: u32, _force: bool) {
+    if let Some(h) = open(pid, PROCESS_TERMINATE) {
+        unsafe {
+            TerminateProcess(h, 1);
+            CloseHandle(h);
+        }
+    }
+}
+
+// region Windows only: the Start Menu, the user's PATH, icons, starting at login
+
+/// The folder of this user's (or everyone's) Start Menu entries.
+pub fn start_menu_dir(system: bool) -> Result<PathBuf> {
+    let base = if system {
+        PathBuf::from(std::env::var_os("ProgramData").context("there's no ProgramData folder")?)
+    } else {
+        dirs::config_dir().context("there's no application data folder")?
+    };
+    Ok(base.join("Microsoft").join("Windows").join("Start Menu").join("Programs"))
+}
+
+/// Where programs for everyone go (Program Files).
+pub fn program_files() -> PathBuf {
+    std::env::var_os("ProgramFiles").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Program Files"))
+}
+
+/// A string for PowerShell: single-quoted.
+fn ps(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "''"))
+}
+
+/// Runs a short PowerShell script, without a window.
+fn powershell(script: &str) -> Result<()> {
+    let mut c = Command::new("powershell");
+    c.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script]).stdin(Stdio::null()).stdout(Stdio::null());
+    quiet(&mut c);
+    let out = c.output().context("can't run PowerShell")?;
+    if !out.status.success() {
+        bail!("PowerShell failed: {}", String::from_utf8_lossy(&out.stderr).trim());
+    }
+    Ok(())
+}
+
+/// Writes a shortcut (.lnk) to `target`, with its arguments, icon (a .ico) and description.
+pub fn shortcut(lnk: &Path, target: &Path, args: &str, icon: Option<&Path>, description: &str) -> Result<()> {
+    if let Some(dir) = lnk.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let mut script = format!(
+        "$s = (New-Object -ComObject WScript.Shell).CreateShortcut({}); $s.TargetPath = {}; $s.Arguments = {}; $s.WorkingDirectory = {}; $s.Description = {};",
+        ps(&lnk.to_string_lossy()),
+        ps(&target.to_string_lossy()),
+        ps(args),
+        ps(&target.parent().map(|d| d.to_string_lossy().to_string()).unwrap_or_default()),
+        ps(&description.replace(['\r', '\n'], " ").chars().take(250).collect::<String>())
+    );
+    if let Some(i) = icon {
+        script += &format!(" $s.IconLocation = {};", ps(&format!("{},0", i.to_string_lossy())));
+    }
+    script += " $s.Save()";
+    powershell(&script).with_context(|| format!("can't write the shortcut {}", lnk.display()))
+}
+
+/// Adds a folder to this user's PATH (for new terminals), unless it's there. True when it was added.
+pub fn add_to_user_path(dir: &Path) -> Result<bool> {
+    let d = dir.to_string_lossy().to_string();
+    if std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|x| x == dir)) {
+        return Ok(false);
+    }
+    let script = format!(
+        "$p = [Environment]::GetEnvironmentVariable('Path', 'User'); $d = {d}; if (($p -split ';') -contains $d) {{ exit 3 }}; \
+         $n = if ([string]::IsNullOrEmpty($p)) {{ $d }} else {{ $p.TrimEnd(';') + ';' + $d }}; [Environment]::SetEnvironmentVariable('Path', $n, 'User')",
+        d = ps(&d)
+    );
+    let mut c = Command::new("powershell");
+    c.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &script]).stdin(Stdio::null()).stdout(Stdio::null());
+    quiet(&mut c);
+    let out = c.output().context("can't run PowerShell")?;
+    match out.status.code() {
+        Some(0) => Ok(true),
+        Some(3) => Ok(false),
+        _ => bail!("can't change the PATH: {}", String::from_utf8_lossy(&out.stderr).trim()),
+    }
+}
+
+/// Starting at login: the Run key of this user's registry. `command` = the command line to add; None removes the
+/// entry.
+pub fn run_at_login(id: &str, command: Option<&str>) -> Result<()> {
+    let key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+    let mut c = Command::new("reg");
+    match command {
+        Some(cmd) => c.args(["add", key, "/v", id, "/t", "REG_SZ", "/d", cmd, "/f"]),
+        None => c.args(["delete", key, "/v", id, "/f"]),
+    };
+    c.stdin(Stdio::null()).stdout(Stdio::null());
+    quiet(&mut c);
+    let out = c.output().context("can't run reg")?;
+    if !out.status.success() && command.is_some() {
+        bail!("the registry refused: {}", String::from_utf8_lossy(&out.stderr).trim());
+    }
+    Ok(())
+}
+
+/// A Windows icon file (.ico) from a PNG: the picture at 256 pixels at most (scaled down when bigger, padded square),
+/// as a PNG inside the icon, which Windows reads since Vista.
+pub fn icon_file(png: &Path, to: &Path) -> Result<()> {
+    let bytes = fs::read(png)?;
+    let mut decoder = ::png::Decoder::new(io::Cursor::new(bytes));
+    decoder.set_transformations(::png::Transformations::EXPAND | ::png::Transformations::STRIP_16);
+    let mut reader = decoder.read_info().context("not a PNG")?;
+    let mut buf = vec![0; reader.output_buffer_size().context("not a PNG")?];
+    let info = reader.next_frame(&mut buf).context("not a PNG")?;
+    let data = &buf[..info.buffer_size()];
+    let rgba: Vec<u8> = match info.color_type {
+        ::png::ColorType::Rgba => data.to_vec(),
+        ::png::ColorType::Rgb => data.chunks(3).flat_map(|p| [p[0], p[1], p[2], 255]).collect(),
+        ::png::ColorType::GrayscaleAlpha => data.chunks(2).flat_map(|p| [p[0], p[0], p[0], p[1]]).collect(),
+        ::png::ColorType::Grayscale => data.iter().flat_map(|&g| [g, g, g, 255]).collect(),
+        _ => bail!("an unusual PNG"),
+    };
+    let (w, h) = (info.width as usize, info.height as usize);
+    let (square, size) = square_icon(&rgba, w, h, 256);
+    let mut out = Vec::new();
+    {
+        let mut enc = ::png::Encoder::new(&mut out, size as u32, size as u32);
+        enc.set_color(::png::ColorType::Rgba);
+        enc.set_depth(::png::BitDepth::Eight);
+        enc.write_header()?.write_image_data(&square)?;
+    }
+    let mut ico = Vec::with_capacity(out.len() + 22);
+    ico.extend_from_slice(&[0, 0, 1, 0, 1, 0]);
+    let dim = |n: usize| if n >= 256 { 0u8 } else { n as u8 };
+    ico.extend_from_slice(&[dim(size), dim(size), 0, 0, 1, 0, 32, 0]);
+    ico.extend_from_slice(&(out.len() as u32).to_le_bytes());
+    ico.extend_from_slice(&22u32.to_le_bytes());
+    ico.extend_from_slice(&out);
+    fs::write(to, ico)?;
+    Ok(())
+}
+
+/// The picture scaled to fit `max` pixels (never up), centred on a transparent square: (pixels, side).
+fn square_icon(rgba: &[u8], w: usize, h: usize, max: usize) -> (Vec<u8>, usize) {
+    let longest = w.max(h).max(1);
+    let scale = if longest > max { longest as f64 / max as f64 } else { 1.0 };
+    let (nw, nh) = (((w as f64 / scale) as usize).max(1), ((h as f64 / scale) as usize).max(1));
+    let side = nw.max(nh);
+    let mut out = vec![0u8; side * side * 4];
+    let (ox, oy) = ((side - nw) / 2, (side - nh) / 2);
+    for y in 0..nh {
+        let (sy0, sy1) = ((y as f64 * scale) as usize, (((y + 1) as f64 * scale) as usize).clamp(1, h).max((y as f64 * scale) as usize + 1));
+        for x in 0..nw {
+            let (sx0, sx1) = ((x as f64 * scale) as usize, (((x + 1) as f64 * scale) as usize).clamp(1, w).max((x as f64 * scale) as usize + 1));
+            let mut sum = [0u64; 4];
+            let mut n = 0u64;
+            for sy in sy0..sy1.min(h) {
+                for sx in sx0..sx1.min(w) {
+                    let i = (sy * w + sx) * 4;
+                    for c in 0..4 {
+                        sum[c] += rgba[i + c] as u64;
+                    }
+                    n += 1;
+                }
+            }
+            let o = ((oy + y) * side + ox + x) * 4;
+            for c in 0..4 {
+                out[o + c] = if n == 0 { 0 } else { (sum[c] / n) as u8 };
+            }
+        }
+    }
+    (out, side)
+}
+
+// endregion

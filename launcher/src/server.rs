@@ -71,22 +71,8 @@ impl Server {
 
     pub fn stop(&mut self) {
         self.unadvertise();
-        let pid = self.child.id() as i32;
-        // PHP's workers are its children: the whole group goes.
-        unsafe {
-            libc::kill(-pid, libc::SIGTERM);
-        }
-        let until = Instant::now() + Duration::from_millis(1500);
-        while Instant::now() < until {
-            if let Ok(Some(_)) = self.child.try_wait() {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(30));
-        }
-        unsafe {
-            libc::kill(-pid, libc::SIGKILL);
-        }
-        let _ = self.child.wait();
+        // PHP's workers are its children: the whole group goes (platform.rs).
+        crate::platform::stop_server(&mut self.child);
     }
 }
 
@@ -94,7 +80,6 @@ impl Server {
     /// Tells this user's other programs where the local API is: services/<id>.json in the private folder (0600):
     /// {id, name, version, url, secret, paths, pid}.
     fn advertise(&mut self, m: &Manifest, places: &Places) -> Result<()> {
-        use std::os::unix::fs::OpenOptionsExt;
         let dir = crate::launch::private_dir()?.join("services");
         fs::create_dir_all(&dir)?;
         let file = dir.join(format!("{}.json", m.id));
@@ -103,7 +88,7 @@ impl Server {
             "id": m.id, "name": m.name, "version": places.version, "url": self.origin(), "secret": self.secret,
             "paths": m.local_api, "pid": std::process::id(),
         });
-        let mut f = OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
+        let mut f = crate::platform::create_private(&tmp, false)?;
         std::io::Write::write_all(&mut f, serde_json::to_string_pretty(&body)?.as_bytes())?;
         fs::rename(&tmp, &file)?;
         self.advert = Some(file);
@@ -135,7 +120,7 @@ impl Drop for Server {
 /// A random token for this run.
 pub fn token() -> String {
     let mut b = [0u8; 24];
-    File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b)).expect("no /dev/urandom");
+    crate::platform::random_bytes(&mut b).expect("no random numbers from the system");
     hex::encode(b)
 }
 
@@ -264,16 +249,10 @@ pub fn start(php: &Php, m: &Manifest, places: &Places, opts: &Options) -> Result
                 c.stdout(Stdio::inherit()).stderr(Stdio::inherit());
             }
         }
-        unsafe {
-            use std::os::unix::process::CommandExt;
-            c.pre_exec(|| {
-                // Its own process group (so its workers stop with it), and gone when the launcher is.
-                libc::setpgid(0, 0);
-                libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
-                Ok(())
-            });
-        }
+        // Its own process group (so its workers stop with it), and gone when the launcher is (platform.rs).
+        crate::platform::server_command(&mut c);
         let child = c.spawn().with_context(|| format!("can't start {}", php.binary.display()))?;
+        crate::platform::server_started(&child);
         let mut server = Server { child, port, token: token.clone(), log: log.clone(), secret: secret.clone(), advert: None };
         match wait_ready(&mut server) {
             Ok(()) => {

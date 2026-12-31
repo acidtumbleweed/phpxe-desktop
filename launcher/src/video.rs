@@ -108,6 +108,10 @@ pub fn folders() -> Vec<PathBuf> {
 
 /// The plugins web video needs against those installed.
 pub fn check() -> Report {
+    // Windows: WebView2 brings its own media code; nothing to install.
+    if cfg!(windows) {
+        return Report::default();
+    }
     let folders = folders();
     let mut have: Vec<String> = Vec::new();
     for f in &folders {

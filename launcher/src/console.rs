@@ -33,7 +33,6 @@ pub fn run(m: &Manifest, places: &Places, php: &Php, args: &[String], dev: bool)
     c.env("PHPXE_CONSOLE", "1").env("PHPXE_COMMAND", m.command());
     // PHP takes this process over (same pid, so the version folder's .running mark stays true): signals, the
     // terminal and the exit code are simply PHP's.
-    use std::os::unix::process::CommandExt;
-    let e = c.exec();
+    let e = crate::platform::exec(&mut c);
     Err(e).with_context(|| format!("can't start {}", php.binary.display()))
 }

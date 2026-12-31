@@ -12,7 +12,8 @@ namespace Phpxe\Desktop;
  *     }
  *
  * A running app advertises itself in a file only this user can read ($XDG_RUNTIME_DIR/phpxe-desktop/services/<id>.json,
- * else /tmp/phpxe-desktop-<uid>/services) with its address and a secret made for this run; every request carries the
+ * else /tmp/phpxe-desktop-<uid>/services; on Windows %LOCALAPPDATA%\phpxe-desktop\run\services) with its address and a
+ * secret made for this run; every request carries the
  * secret (X-Phpxe-Secret). On the serving side, LocalApi::IsLocalCall() is true for such a request.
  */
 final class LocalApi
@@ -108,6 +109,12 @@ final class LocalApi
 
     private static function Folder(): string
     {
+        if (PHP_OS_FAMILY === 'Windows') {
+            $local = (string)getenv('LOCALAPPDATA');
+            if ($local === '')
+                $local = rtrim((string)getenv('USERPROFILE'), '\\/') . '\\AppData\\Local';
+            return "$local\\phpxe-desktop\\run\\services";
+        }
         $runtime = (string)getenv('XDG_RUNTIME_DIR');
         $base = $runtime !== '' ? "$runtime/phpxe-desktop" : sys_get_temp_dir() . '/phpxe-desktop-' . self::Uid();
         return "$base/services";
@@ -120,7 +127,8 @@ final class LocalApi
 
     private static function Read(string $file): ?self
     {
-        if (!is_file($file) || @fileowner($file) !== self::Uid())
+        // Only this user's own adverts (Windows: the profile folder is theirs alone, and files have no owner id).
+        if (!is_file($file) || (PHP_OS_FAMILY !== 'Windows' && @fileowner($file) !== self::Uid()))
             return null;
         $j = json_decode((string)@file_get_contents($file), true);
         if (!is_array($j) || !is_string($j['url'] ?? null) || !is_string($j['secret'] ?? null) || $j['secret'] === '')

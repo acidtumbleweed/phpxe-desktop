@@ -55,7 +55,7 @@ pub fn launch(l: Launch) -> Result<()> {
     for need in crate::requires::check(&m).iter().filter(|n| !n.ok) {
         eprintln!("Note: {} needs {}", m.name, need.describe());
     }
-    let listener = app::control_listener(&control)?;
+    let listener = crate::platform::control_listen(&control, &control_label(&m.id, l.profile.as_deref()))?;
     let opts = server::Options { dev: l.dev, control: control.clone(), args: l.args.clone(), profile: l.profile.clone(), file: l.file.clone() };
     let server = server::start(&l.php, &m, &places, &opts)?;
     let start = match (page_option(&l.args), &m.install.open_url, l.args.iter().find(|a| !a.starts_with('-'))) {
@@ -81,37 +81,30 @@ pub fn launch(l: Launch) -> Result<()> {
     })
 }
 
-/// This user's private folder for running apps: $XDG_RUNTIME_DIR/phpxe-desktop, else a folder of this user's own in
-/// /tmp; 0700, and refused when it belongs to someone else.
+/// This user's private folder for running apps (platform.rs: $XDG_RUNTIME_DIR/phpxe-desktop on Linux, 0700 and
+/// refused when it belongs to someone else; %LOCALAPPDATA%\phpxe-desktop\run on Windows).
 pub fn private_dir() -> Result<PathBuf> {
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
-    let uid = unsafe { libc::getuid() };
-    let dir = match dirs::runtime_dir() {
-        Some(d) => d.join("phpxe-desktop"),
-        None => std::env::temp_dir().join(format!("phpxe-desktop-{uid}")),
-    };
-    std::fs::create_dir_all(&dir)?;
-    let meta = std::fs::metadata(&dir)?;
-    if meta.uid() != uid {
-        bail!("{} belongs to someone else", dir.display());
-    }
-    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
-    Ok(dir)
+    crate::platform::private_dir()
 }
 
-/// The app's control socket: short (a socket path has a ~100 byte limit) and private (in `private_dir`). The same for
-/// every run of the app (and of each of its profiles), so a second start finds the first.
+/// The app's control channel: short (a socket path has a ~100 byte limit) and private (in `private_dir`). The same
+/// for every run of the app (and of each of its profiles), so a second start finds the first.
 pub fn control_path(id: &str, dev: bool, profile: Option<&str>) -> Result<PathBuf> {
     let dir = private_dir()?;
     let mut h: u64 = 0xcbf29ce484222325;
-    let name = match profile {
-        Some(p) => format!("{id}@{p}"),
-        None => id.to_string(),
-    };
+    let name = control_label(id, profile);
     for b in name.bytes() {
         h = (h ^ b as u64).wrapping_mul(0x100000001b3);
     }
-    Ok(dir.join(format!("{:012x}{}.sock", h & 0xffff_ffff_ffff, if dev { "-dev" } else { "" })))
+    Ok(dir.join(format!("{:012x}{}.{}", h & 0xffff_ffff_ffff, if dev { "-dev" } else { "" }, crate::platform::CONTROL_EXT)))
+}
+
+/// What a run of the app is called on its control channel: the id, "@" the profile.
+pub fn control_label(id: &str, profile: Option<&str>) -> String {
+    match profile {
+        Some(p) => format!("{id}@{p}"),
+        None => id.to_string(),
+    }
 }
 
 /// The manifest inside a built file, read without unpacking it.

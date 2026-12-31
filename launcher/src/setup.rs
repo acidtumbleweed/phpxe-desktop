@@ -12,19 +12,35 @@ const NAME: &str = "phpxe-desktop";
 
 /// Where `setup` puts the command: ~/.local/bin (just you) or /usr/local/bin (everyone, root).
 pub fn bin_dir(system: bool) -> Result<PathBuf> {
-    if system {
-        return Ok(PathBuf::from("/usr/local/bin"));
+    #[cfg(unix)]
+    {
+        if system {
+            return Ok(PathBuf::from("/usr/local/bin"));
+        }
+        Ok(dirs::home_dir().context("there's no home folder")?.join(".local/bin"))
     }
-    Ok(dirs::home_dir().context("there's no home folder")?.join(".local/bin"))
+    #[cfg(windows)]
+    {
+        // The same folder installed apps' commands go in (install.rs), so one PATH entry serves all.
+        if system {
+            return Ok(crate::platform::program_files().join("phpxe-desktop").join("bin"));
+        }
+        Ok(dirs::data_local_dir().context("there's no local application data folder")?.join("phpxe-desktop").join("bin"))
+    }
 }
 
-/// The release file for this computer: phpxe-desktop-linux-x86_64 / -aarch64.
+/// The release file for this computer: phpxe-desktop-linux-x86_64 / -aarch64, phpxe-desktop-windows-x86_64.exe.
 pub fn asset_name() -> String {
-    format!("{NAME}-linux-{}", std::env::consts::ARCH)
+    crate::platform::release_asset(false)
+}
+
+/// The command's file name: phpxe-desktop, phpxe-desktop.exe.
+fn file_name() -> String {
+    crate::platform::exe_name(NAME)
 }
 
 fn is_root() -> bool {
-    unsafe { libc::geteuid() == 0 }
+    crate::platform::is_admin()
 }
 
 fn same_file(a: &Path, b: &Path) -> bool {
@@ -37,7 +53,7 @@ fn same_file(a: &Path, b: &Path) -> bool {
 /// The `phpxe-desktop` the shell finds first, if any.
 pub fn on_path() -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path).map(|d| d.join(NAME)).find(|p| p.is_file())
+    std::env::split_paths(&path).map(|d| d.join(file_name())).find(|p| p.is_file())
 }
 
 fn path_has(dir: &Path) -> bool {
@@ -59,7 +75,7 @@ pub fn install(source: &Path, system: bool) -> Result<PathBuf> {
         bail!("installing for everyone needs root: sudo {} setup --system", source.display());
     }
     let dir = bin_dir(system)?;
-    let dest = dir.join(NAME);
+    let dest = dir.join(file_name());
     if same_file(source, &dest) && !dest.is_symlink() {
         return Ok(dest);
     }
@@ -69,11 +85,8 @@ pub fn install(source: &Path, system: bool) -> Result<PathBuf> {
     });
     let tmp = dir.join(format!(".{NAME}.new-{}", std::process::id()));
     fs::copy(source, &tmp).with_context(|| format!("can't write {}", tmp.display()))?;
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755))?;
-    }
-    if let Err(e) = fs::rename(&tmp, &dest) {
+    crate::platform::make_executable(&tmp)?;
+    if let Err(e) = crate::platform::replace_file(&tmp, &dest) {
         let _ = fs::remove_file(&tmp);
         return Err(e).with_context(|| format!("can't replace {}", dest.display()));
     }
@@ -85,9 +98,22 @@ pub fn install(source: &Path, system: bool) -> Result<PathBuf> {
     Ok(dest)
 }
 
-/// What to tell someone after an install: is it reachable by name, and is another copy in the way?
+/// What to tell someone after an install: is it reachable by name, and is another copy in the way? (Windows: the
+/// folder is added to the user's PATH for new terminals.)
 fn after_install(dest: &Path) {
     let dir = dest.parent().unwrap_or(Path::new("/"));
+    #[cfg(windows)]
+    match crate::platform::add_to_user_path(dir) {
+        Ok(true) => {
+            println!("{} is on your PATH from the next terminal you open: type `{NAME}` there to use it. Start with `{NAME} doctor`.", dir.display());
+            return;
+        }
+        Ok(false) => {}
+        Err(e) => {
+            println!("Note: {} couldn't be added to your PATH ({e:#}): run it as {}.", dir.display(), dest.display());
+            return;
+        }
+    }
     match on_path() {
         Some(found) if same_file(&found, dest) => println!("Type `{NAME}` in any terminal to use it. Start with `{NAME} doctor`."),
         Some(found) => println!(
@@ -131,7 +157,7 @@ pub fn setup(args: &[&str]) -> Result<()> {
         return uninstall(system);
     }
     let exe = std::env::current_exe().context("can't find this program")?;
-    let dest = bin_dir(system)?.join(NAME);
+    let dest = bin_dir(system)?.join(file_name());
     let already = same_file(&exe, &dest) && !dest.is_symlink();
     let dest = install(&exe, system)?;
     if already {
@@ -147,12 +173,12 @@ fn uninstall(system: bool) -> Result<()> {
     if system && !is_root() {
         bail!("removing it for everyone needs root: sudo {NAME} setup --uninstall --system");
     }
-    let dest = bin_dir(system)?.join(NAME);
+    let dest = bin_dir(system)?.join(file_name());
     if !dest.exists() && !dest.is_symlink() {
         println!("{NAME} isn't installed in {}.", home_short(dest.parent().unwrap()));
         return Ok(());
     }
-    fs::remove_file(&dest).with_context(|| format!("can't remove {}", dest.display()))?;
+    crate::platform::remove_file(&dest).with_context(|| format!("can't remove {}", dest.display()))?;
     println!("Removed {}.", dest.display());
     let store = dirs::data_dir().map(|d| d.join(NAME));
     if let Some(s) = store.filter(|s| s.exists()) {
@@ -221,7 +247,7 @@ pub fn update(args: &[&str]) -> Result<()> {
                     bail!("\"{v}\" isn't a version");
                 }
                 let dir = crate::requires::versions_dir().join(v);
-                if !dir.join(NAME).is_file() {
+                if !dir.join(file_name()).is_file() {
                     bail!("{NAME} {v} isn't kept here");
                 }
                 fs::remove_dir_all(&dir)?;
@@ -241,7 +267,7 @@ pub fn update(args: &[&str]) -> Result<()> {
         bail!("--keep needs --version: which version to keep");
     }
     let exe = std::env::current_exe().context("can't find this program")?;
-    let system = same_file(&exe, &bin_dir(true)?.join(NAME));
+    let system = same_file(&exe, &bin_dir(true)?.join(file_name()));
     if system && !is_root() {
         bail!("it's installed for everyone ({}): sudo {NAME} update", exe.display());
     }
@@ -250,10 +276,7 @@ pub fn update(args: &[&str]) -> Result<()> {
     eprintln!("Downloading {asset} ({})…", tag.as_deref().unwrap_or("the latest release"));
     let file = download(tag.as_deref(), &asset, &tmp.0)?;
     verify(tag.as_deref(), &file)?;
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&file, fs::Permissions::from_mode(0o755))?;
-    }
+    crate::platform::make_executable(&file)?;
     let out = Command::new(&file).arg("version").output().context("the download doesn't run here")?;
     let new = String::from_utf8_lossy(&out.stdout).trim().trim_start_matches(&format!("{NAME} ")).to_string();
     if !out.status.success() || new.is_empty() {
@@ -267,8 +290,8 @@ pub fn update(args: &[&str]) -> Result<()> {
         fs::create_dir_all(&dir)?;
         let part = dir.join(format!(".{NAME}.part"));
         fs::copy(&file, &part)?;
-        fs::rename(&part, dir.join(NAME))?;
-        println!("Kept {NAME} {new}: {}", dir.join(NAME).display());
+        crate::platform::replace_file(&part, &dir.join(file_name()))?;
+        println!("Kept {NAME} {new}: {}", dir.join(file_name()).display());
         return Ok(());
     }
     let current = env!("CARGO_PKG_VERSION");
@@ -286,8 +309,8 @@ pub fn update(args: &[&str]) -> Result<()> {
 /// terminal, or in a window when there's no terminal (opened from a file manager). Returns true when it handled it.
 pub fn offer() -> bool {
     let Ok(exe) = std::env::current_exe() else { return false };
-    let Ok(dest) = bin_dir(false).map(|d| d.join(NAME)) else { return false };
-    let installed_here = [dest.clone(), PathBuf::from("/usr/local/bin").join(NAME)].iter().any(|p| same_file(&exe, p));
+    let Ok(dest) = bin_dir(false).map(|d| d.join(file_name())) else { return false };
+    let installed_here = [Some(dest.clone()), bin_dir(true).ok().map(|d| d.join(file_name()))].iter().flatten().any(|p| same_file(&exe, p));
     if installed_here || on_path().is_some_and(|p| same_file(&exe, &p)) {
         return false;
     }

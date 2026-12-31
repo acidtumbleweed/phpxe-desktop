@@ -5,7 +5,8 @@ Desktop apps built with [phpxe](https://github.com/acidtumbleweed/phpxe) (and an
 windows, each filled by the app's pages, and reaches the OS (files, dialogs, notifications, clipboard, windows) from
 PHP and from JavaScript.
 
-Linux first (Ubuntu 22.04+ and anything with WebKitGTK 4.1). Windows and macOS come next.
+Linux first (Ubuntu 22.04+ and anything with WebKitGTK 4.1). Windows is under way: the tool and console apps build
+and run there (see "Windows" below); app windows come next. macOS after that.
 
 **Install** (everything, from nothing: the libraries for app windows, the `phpxe-desktop` command on your PATH, and
 [xe-market](https://github.com/acidtumbleweed/xe-market) to install apps with, and
@@ -658,6 +659,18 @@ tests/e2e.sh launcher/target/release/phpxe-desktop   # end to end under Xvfb (xv
 To run apps, a computer needs WebKitGTK 4.1 (`libwebkit2gtk-4.1-0`, already on Ubuntu desktops). `phpxe-desktop
 doctor` checks it all.
 
+### Windows
+
+What works today: the console launcher (`cargo build --release --no-default-features`, or from Linux with
+`rustup target add x86_64-pc-windows-gnu`, `gcc-mingw-w64-x86-64` and `--target x86_64-pc-windows-gnu`) runs as the tool
+and as console apps. `runtime pack C:\php\php.exe` packs a PHP for Windows (php.exe, the DLLs beside it, the
+`php_*.dll` extensions its ini loads); `build` makes `dist\<command>.exe`; `--phpxe-install` puts the app in
+`%LOCALAPPDATA%\phpxe-desktop\apps\<id>`, a `<command>.cmd` in `%LOCALAPPDATA%\phpxe-desktop\bin` and a Start Menu
+entry; `setup` installs the tool the same way and puts that `bin` folder on your PATH. Apps and PHP talk over a
+loopback TCP port with a key in `%LOCALAPPDATA%\phpxe-desktop\run` instead of a Unix socket. Not there yet: app
+windows (WebView2), the tray, file types, a Windows installer and Windows PHP runtimes to download. CI runs the
+console launcher end to end on Windows (`tests/e2e-windows.ps1`).
+
 ## Layout
 
 | Path | |
@@ -673,10 +686,11 @@ doctor` checks it all.
 | `launcher/src/server.rs`, `assets/router.php` | PHP's server, the token, mounts, the front controller. |
 | `launcher/src/app.rs`, `assets/bridge.js` | Windows, `window.phpxe`, the control socket for PHP, dialogs, notifications, clipboard. |
 | `launcher/src/install.rs` | `--install` / `--uninstall`. |
+| `launcher/src/platform/` | Where Linux and Windows differ: the control channel, processes, private files, shortcuts. |
 | `launcher/src/tray.rs`, `autostart.rs` | The tray icon (StatusNotifierItem + dbusmenu over gio), starting at login. |
 | `php/src/Desktop.php`, `LocalApi.php` | The PHP library (composer `acidtumbleweed/phpxe-desktop`); calling another app's local API. |
 | `examples/hello` | The template (`new`), a phpxe app. |
 | `examples/todo` | The guide's tutorial app: a to-do list (SQLite, forms, dialogs, a file save). |
 | `examples/xepress` | xepress as a desktop app. |
 | `guide/` | The guide as an xepress content pack (`guide/README.md` says how to import it). |
-| `tests/e2e.sh`, `tests/e2e/app` | End-to-end tests. |
+| `tests/e2e.sh`, `tests/e2e/app` | End-to-end tests (Linux); `tests/e2e-windows.ps1` the console launcher on Windows. |

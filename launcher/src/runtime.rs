@@ -74,7 +74,7 @@ pub struct RuntimeInfo {
 /// The runtime folder inside an unpacked app (or any runtime folder).
 pub fn bundled(dir: &Path) -> Result<Php> {
     let info: RuntimeInfo = serde_json::from_str(&fs::read_to_string(dir.join("runtime.json")).context("the bundled PHP has no runtime.json")?)?;
-    let binary = dir.join("bin/php");
+    let binary = [dir.join("bin/php"), dir.join("bin/php.exe")].into_iter().find(|p| p.exists()).unwrap_or_else(|| dir.join("bin").join(crate::platform::exe_name("php")));
     if !binary.exists() {
         bail!("the bundled PHP is missing ({})", binary.display());
     }

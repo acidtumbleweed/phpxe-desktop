@@ -46,9 +46,9 @@ struct Index {
     runtimes: Vec<Entry>,
 }
 
-/// This machine, as runtimes name it: "x86_64-linux".
+/// This machine, as runtimes name it: "x86_64-linux", "x86_64-windows".
 pub fn target() -> String {
-    format!("{}-linux", std::env::consts::ARCH)
+    format!("{}-{}", std::env::consts::ARCH, crate::platform::OS)
 }
 
 /// Whether a runtime's target runs here: "x86_64-linux" also matches "x86_64-linux-gnu" (packed ones); none = here.
@@ -229,7 +229,7 @@ mod tests {
     #[test]
     fn chooses_the_newest_that_fits_this_machine() {
         let here = target();
-        let other = if here.starts_with("x86_64") { "aarch64-linux" } else { "x86_64-linux" };
+        let other = if here.starts_with("x86_64") { "aarch64-linux" } else { "x86_64-windows" };
         let all = vec![
             e("a", "8.3.37", 1, &here, &["sqlite3"]),
             e("b", "8.4.28", 1, &here, &["sqlite3"]),

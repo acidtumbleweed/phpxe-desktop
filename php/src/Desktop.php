@@ -11,7 +11,8 @@ namespace Phpxe\Desktop;
  *         if ($path !== null) file_put_contents($path, $text);
  *     }
  *
- * The launcher listens on a socket only this user can open (PHPXE_CONTROL) and every call carries the run's token.
+ * The launcher listens on a socket only this user can open (PHPXE_CONTROL; on Windows a port on 127.0.0.1 whose
+ * number and key are in that file) and every call carries the run's token.
  */
 final class Desktop
 {
@@ -217,10 +218,23 @@ final class Desktop
         $socket = (string)getenv('PHPXE_CONTROL');
         if (!self::IsDesktop() || $socket === '')
             throw new DesktopException('This app isn\'t running in phpxe-desktop.');
-        $conn = @stream_socket_client('unix://' . $socket, $code, $error, 5);
+        $key = '';
+        if (PHP_OS_FAMILY === 'Windows') {
+            // The control file: the address, the key, the app and the launcher's pid, a line each.
+            $lines = explode("\n", str_replace("\r", '', (string)@file_get_contents($socket)));
+            if (count($lines) < 2 || !preg_match('#^127\.0\.0\.1:\d+$#', $lines[0]))
+                throw new DesktopException("Can't reach the app's window: its control file is missing.");
+            $address = 'tcp://' . $lines[0];
+            $key = $lines[1] . "\n";
+        } else {
+            $address = 'unix://' . $socket;
+        }
+        $conn = @stream_socket_client($address, $code, $error, 5);
         if ($conn === false)
             throw new DesktopException("Can't reach the app's window: $error");
         stream_set_timeout($conn, 3600);
+        if ($key !== '')
+            fwrite($conn, $key);
         fwrite($conn, json_encode(['token' => (string)getenv('PHPXE_TOKEN'), 'cmd' => $command, 'args' => (object)$args], JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR) . "\n");
         $line = fgets($conn);
         fclose($conn);

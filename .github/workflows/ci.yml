@@ -28,3 +28,33 @@ jobs:
         run: tests/e2e.sh launcher/target/release/phpxe-desktop
       - name: PHP library
         run: php -l php/src/Desktop.php && php -l php/src/DesktopException.php
+
+  # The console launcher on Windows (the window layer is still Linux-only): unit tests, a build, and the console app
+  # end to end with a static PHP for Windows.
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: launcher
+      - name: Unit tests (console launcher)
+        working-directory: launcher
+        run: cargo test --no-default-features
+      - name: Build (console launcher)
+        working-directory: launcher
+        run: cargo build --release --no-default-features
+      - name: PHP for Windows
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri https://dl.static-php.dev/static-php-cli/windows/spc-max/php-8.4.20-cli-win.zip -OutFile php.zip
+          Expand-Archive php.zip -DestinationPath php-win
+          $php = (Get-ChildItem php-win -Recurse -Filter php.exe | Select-Object -First 1).FullName
+          & $php -v
+          & $php -l php/src/Desktop.php
+          & $php -l php/src/LocalApi.php
+          "PHP_EXE=$php" | Out-File -FilePath $env:GITHUB_ENV -Append
+      - name: End to end (console apps)
+        shell: pwsh
+        run: tests/e2e-windows.ps1 -Launcher launcher/target/release/phpxe-desktop.exe -Php $env:PHP_EXE

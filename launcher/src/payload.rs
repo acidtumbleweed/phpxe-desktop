@@ -321,12 +321,10 @@ pub fn users(dir: &Path) -> Vec<u32> {
     fs::read_to_string(dir.join(".running")).unwrap_or_default().lines().filter_map(alive).filter(|&pid| pid != me).collect()
 }
 
-/// A process's start time (clock ticks since boot, from /proc/<pid>/stat): with the pid it names one process for
-/// good, where a pid alone is given out again to some other process once this one is gone.
+/// A process's start time (platform.rs): with the pid it names one process for good, where a pid alone is given out
+/// again to some other process once this one is gone.
 pub fn proc_start(pid: u32) -> Option<u64> {
-    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    let after_name = &stat[stat.rfind(')')? + 1..];
-    after_name.split_whitespace().nth(19)?.parse().ok()
+    crate::platform::process_start(pid)
 }
 
 /// A line of `.running` ("pid start", or just "pid" from older launchers): the process it names, while it's still
@@ -336,7 +334,7 @@ fn alive(line: &str) -> Option<u32> {
     let pid: u32 = parts.next()?.parse().ok()?;
     match parts.next() {
         Some(start) => (proc_start(pid)? == start.parse::<u64>().ok()?).then_some(pid),
-        None => Path::new(&format!("/proc/{pid}")).exists().then_some(pid),
+        None => crate::platform::process_alive(pid).then_some(pid),
     }
 }
 
@@ -394,20 +392,28 @@ mod tests {
         let me = std::process::id();
         let start = proc_start(me).expect("our own start time");
         assert!(start > 0);
-        // Older launchers wrote the pid alone: it counts while any process has the pid (init always does).
-        fs::write(dir.join(".running"), "1").unwrap();
-        assert_eq!(users(&dir), vec![1]);
+        // Another process that lives through the test (ping: Windows has no sleep, and timeout needs a console).
+        let mut other = if cfg!(windows) {
+            std::process::Command::new("ping").args(["-n", "30", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn()
+        } else {
+            std::process::Command::new("sleep").arg("30").spawn()
+        }
+        .expect("a process to watch");
+        let (pid, pstart) = (other.id(), proc_start(other.id()).expect("its start time"));
+        // Older launchers wrote the pid alone: it counts while any process has the pid.
+        fs::write(dir.join(".running"), format!("{pid}")).unwrap();
+        assert_eq!(users(&dir), vec![pid]);
         assert!(in_use(&dir));
         // With a start time, a pid handed out again to another process doesn't; nor a pid nobody has, ourselves, or nonsense.
-        fs::write(dir.join(".running"), format!("1 {}\n4194303 1\n{me} {start}\nnonsense\n", proc_start(1).unwrap_or(0) + 1)).unwrap();
+        fs::write(dir.join(".running"), format!("{pid} {}\n4194303 1\n{me} {start}\nnonsense\n", pstart + 1)).unwrap();
         assert!(users(&dir).is_empty());
-        // Our parent, with its real start time, counts; marking adds us and drops the lines of processes that are gone.
-        let ppid = unsafe { libc::getppid() } as u32;
-        let pstart = proc_start(ppid).unwrap();
-        fs::write(dir.join(".running"), format!("{ppid} {pstart}\n4194303\n4194302 7")).unwrap();
+        // The other process, with its real start time, counts; marking adds us and drops the lines of processes that are gone.
+        fs::write(dir.join(".running"), format!("{pid} {pstart}\n4194303\n4194302 7")).unwrap();
         mark_running(&dir);
-        assert_eq!(fs::read_to_string(dir.join(".running")).unwrap(), format!("{ppid} {pstart}\n{me} {start}"));
-        assert_eq!(users(&dir), vec![ppid]);
+        assert_eq!(fs::read_to_string(dir.join(".running")).unwrap(), format!("{pid} {pstart}\n{me} {start}"));
+        assert_eq!(users(&dir), vec![pid]);
+        let _ = other.kill();
+        let _ = other.wait();
         let _ = fs::remove_dir_all(&dir);
     }
 

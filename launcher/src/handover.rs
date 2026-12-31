@@ -39,25 +39,18 @@ pub fn better(answer: &str, own: &str) -> Option<String> {
 
 /// Where the command is installed (`setup`): for this user, then for everyone.
 fn candidates() -> Vec<PathBuf> {
-    [false, true].iter().filter_map(|s| crate::setup::bin_dir(*s).ok()).map(|d| d.join("phpxe-desktop")).collect()
+    [false, true].iter().filter_map(|s| crate::setup::bin_dir(*s).ok()).map(|d| d.join(crate::platform::exe_name("phpxe-desktop"))).collect()
 }
 
-/// A command this user can trust to run their app: a file owned by them or root that nobody else can write.
+/// A command this user can trust to run their app (platform.rs: a file owned by them or root that nobody else can
+/// write).
 fn trusted(p: &Path) -> bool {
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
-    let uid = unsafe { libc::getuid() };
-    let Ok(target) = std::fs::canonicalize(p) else { return false };
-    let ok = |m: &std::fs::Metadata| (m.uid() == uid || m.uid() == 0) && m.permissions().mode() & 0o022 == 0;
-    match (std::fs::metadata(&target), target.parent().map(std::fs::metadata)) {
-        (Ok(f), Some(Ok(d))) => f.is_file() && ok(&f) && ok(&d),
-        _ => false,
-    }
+    crate::platform::trusted_program(p)
 }
 
 /// Runs the app file `exe` through a newer installed launcher when there is one. Returns only when it doesn't.
 #[cfg(feature = "gui")]
 pub fn maybe(exe: &Path, args: &[String]) {
-    use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
     if std::env::var_os("PHPXE_HANDED_OVER").is_some() || std::env::var("PHPXE_NO_HANDOVER").is_ok_and(|v| v == "1") {
         return;
@@ -70,7 +63,7 @@ pub fn maybe(exe: &Path, args: &[String]) {
         let Ok(out) = Command::new(&cmd).arg(PROBE).stdin(Stdio::null()).stderr(Stdio::null()).output() else { continue };
         let Some(version) = better(&String::from_utf8_lossy(&out.stdout), own) else { continue };
         eprintln!("Running with the installed phpxe-desktop {version} (this file has {own})");
-        let err = Command::new(&cmd).arg(RUN_FILE).arg(exe).args(args).env("PHPXE_HANDED_OVER", own).exec();
+        let err = crate::platform::exec(Command::new(&cmd).arg(RUN_FILE).arg(exe).args(args).env("PHPXE_HANDED_OVER", own));
         eprintln!("Couldn't hand over to {}: {err}; running with this file's own launcher", cmd.display());
         return;
     }
