@@ -21,7 +21,7 @@ const SYSTEM_LIBS: &[&str] = &[
 const SKIP_EXTENSIONS: &[&str] = &["xdebug", "pcov", "blackfire", "tideways", "newrelic"];
 
 pub fn pack(php: &Path, out: &Path) -> Result<RuntimeInfo> {
-    let php = fs::canonicalize(php).with_context(|| format!("{} doesn't exist", php.display()))?;
+    let php = crate::platform::real_path(php).with_context(|| format!("{} doesn't exist", php.display()))?;
     let probed = runtime::probe(&php, vec![], vec![], php.display().to_string())?;
     let q = |code: &str| -> Result<String> {
         let o = Command::new(&php).arg("-r").arg(code).output()?;

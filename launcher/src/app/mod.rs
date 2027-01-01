@@ -1234,7 +1234,7 @@ fn open_outside(url: &str) {
 
 /// The manifest's install.openUrl with a file: "/open?path={path}".
 pub fn open_url(pattern: &str, file: &str) -> String {
-    let abs = std::fs::canonicalize(file).map(|p| p.to_string_lossy().to_string()).unwrap_or_else(|_| file.to_string());
+    let abs = crate::platform::real_path(Path::new(file)).map(|p| p.to_string_lossy().to_string()).unwrap_or_else(|_| file.to_string());
     pattern.replace("{path}", &percent_encoding::utf8_percent_encode(&abs, percent_encoding::NON_ALPHANUMERIC).to_string())
 }
 
@@ -1377,7 +1377,7 @@ fn serve(conn: crate::platform::ControlStream, token: &str, proxy: &EventLoopPro
 pub fn activate_running(path: &Path, args: &[String]) -> bool {
     let Ok(mut conn) = crate::platform::control_connect(path) else { return false };
     let _ = conn.set_read_timeout(Some(Duration::from_secs(10)));
-    let files: Vec<String> = args.iter().map(|a| if a.starts_with('-') { a.clone() } else { std::fs::canonicalize(a).map(|p| p.to_string_lossy().to_string()).unwrap_or_else(|_| a.clone()) }).collect();
+    let files: Vec<String> = args.iter().map(|a| if a.starts_with('-') { a.clone() } else { crate::platform::real_path(Path::new(a)).map(|p| p.to_string_lossy().to_string()).unwrap_or_else(|_| a.clone()) }).collect();
     if conn.write_all(format!("{}\n", json!({"cmd": "app.activate", "args": {"args": files}})).as_bytes()).is_err() {
         return false;
     }

@@ -170,7 +170,7 @@ fn parse<'a>(args: &[&'a str], flags: &[&str]) -> Result<(Vec<&'a str>, BTreeMap
 
 fn app_dir(pos: &[&str]) -> Result<PathBuf> {
     let dir = PathBuf::from(pos.first().copied().unwrap_or("."));
-    let dir = fs::canonicalize(&dir).with_context(|| format!("{} doesn't exist", dir.display()))?;
+    let dir = crate::platform::real_path(&dir).with_context(|| format!("{} doesn't exist", dir.display()))?;
     if !dir.join(manifest::FILE).exists() {
         bail!("{} has no {} (phpxe-desktop new <folder> makes an app)", dir.display(), manifest::FILE);
     }
@@ -292,7 +292,7 @@ fn new(args: &[&str]) -> Result<()> {
         }
     }
     fs::create_dir_all(&dir)?;
-    let dir = fs::canonicalize(&dir)?;
+    let dir = crate::platform::real_path(&dir)?;
     let base = dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "app".into());
     let name = opts.get("name").cloned().unwrap_or_else(|| title_case(&base));
     let slug: String = name.to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect::<String>();
@@ -365,7 +365,7 @@ fn run(args: &[&str]) -> Result<()> {
     run_dev_commands(&m, &dir);
     let app_args: Vec<String> = pos.iter().skip(1).map(|s| s.to_string()).chain(passed.iter().cloned()).collect();
     if m.is_console() {
-        let places = manifest::Places::for_app(&m, fs::canonicalize(&dir)?);
+        let places = manifest::Places::for_app(&m, crate::platform::real_path(&dir)?);
         match crate::console::run(&m, &places, &php, &app_args, true)? {}
     }
     run_window(m, dir, php, app_args)
@@ -634,7 +634,7 @@ fn runtime_cmd(args: &[&str]) -> Result<()> {
     match pos.as_slice() {
         [] | ["list"] => list_runtimes()?,
         ["add", php] => {
-            let p = fs::canonicalize(php).with_context(|| format!("{php} doesn't exist"))?;
+            let p = crate::platform::real_path(Path::new(php)).with_context(|| format!("{php} doesn't exist"))?;
             let probed = runtime::probe(&p, vec![], vec![], p.display().to_string())?;
             let name = opts.get("name").cloned().unwrap_or_else(|| format!("php{}", short(&probed.version)));
             let mut c = runtime::read_config(&config_path)?;

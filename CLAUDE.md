@@ -9,7 +9,9 @@ manifest key.
   the control channel (`control_listen/connect/close`, `ControlListener/Stream`, `CONTROL_EXT`, `control_paths_of`),
   private files and dirs (`private_dir`, `create_private`, `make_executable`, `file_mode`), `is_admin`,
   `trusted_program`, `random_bytes`, `exec` (Unix exec; Windows: run the child, pass its exit code, Ctrl-C left to it),
-  `replace_file` (rename; Windows moves an open target aside first), `shell` (`sh -c` / `cmd /C`), `quiet` (Windows:
+  `replace_file` (rename; Windows moves an open target aside first), `real_path` (`fs::canonicalize` without the
+  `\\?\` Windows puts in front: use it for any path that is printed, sent to PHP or a page (`open_url`, the app dir,
+  `runtime add`) or stored; plain `canonicalize` only to compare two paths), `shell` (`sh -c` / `cmd /C`), `quiet` (Windows:
   CREATE_NO_WINDOW for helper commands), the PHP server's lifetime (`server_command`/`server_started`/`stop_server`:
   Linux setpgid + PDEATHSIG + SIGTERM/SIGKILL of the group; Windows a job object that kills on close), processes
   (`process_alive`, `process_start` (a RUNNING process's start time: on Windows None once it ended, though a handle

@@ -28,6 +28,26 @@ pub fn release_asset(console: bool) -> String {
     format!("phpxe-desktop{}-{OS}-{}{}", if console { "-console" } else { "" }, std::env::consts::ARCH, std::env::consts::EXE_SUFFIX)
 }
 
+/// A path made full and real for other programs and pages: `fs::canonicalize`, whose answer on Windows starts with
+/// `\\?\` (a "verbatim" path: PHP's realpath, git and a URL don't take it, and `xe-deploy C:\dev\app` arrived as
+/// `\\?\C:\dev\app`), without that prefix (`\\?\UNC\server\share` back to `\\server\share`). Comparisons of two
+/// canonical paths may keep using `fs::canonicalize`; anything printed, sent or stored goes through here.
+pub fn real_path(path: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
+    let full = std::fs::canonicalize(path)?;
+    Ok(if cfg!(windows) { std::path::PathBuf::from(plain_path(&full.to_string_lossy())) } else { full })
+}
+
+/// `real_path`'s text work: a Windows path without its verbatim prefix. (On its own so Linux tests cover it.)
+pub(crate) fn plain_path(path: &str) -> String {
+    if let Some(rest) = path.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = path.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        path.to_string()
+    }
+}
+
 /// For tests: another process that lives until killed (ping: Windows has no sleep, and timeout needs a console).
 #[cfg(test)]
 pub fn long_lived_child() -> std::process::Child {
@@ -43,6 +63,16 @@ pub fn long_lived_child() -> std::process::Child {
 mod tests {
     use super::*;
     use std::io::{BufRead, BufReader, Write};
+
+    #[test]
+    fn verbatim_prefix_comes_off() {
+        assert_eq!(plain_path(r"\\?\C:\dev\xe-developer"), r"C:\dev\xe-developer");
+        assert_eq!(plain_path(r"\\?\UNC\server\share\app"), r"\\server\share\app");
+        assert_eq!(plain_path(r"C:\dev\app"), r"C:\dev\app");
+        assert_eq!(plain_path("/home/me/app"), "/home/me/app");
+        let here = std::env::current_dir().unwrap();
+        assert!(!real_path(&here).unwrap().to_string_lossy().starts_with(r"\\?\"));
+    }
 
     #[test]
     fn control_channel_round_trip() {

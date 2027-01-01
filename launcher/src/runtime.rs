@@ -146,7 +146,13 @@ pub fn read_config(path: &Path) -> Result<RuntimeConfig> {
     if !path.exists() {
         return Ok(RuntimeConfig::default());
     }
-    serde_json::from_str(&fs::read_to_string(path)?).with_context(|| format!("{} isn't valid", path.display()))
+    let mut c: RuntimeConfig = serde_json::from_str(&fs::read_to_string(path)?).with_context(|| format!("{} isn't valid", path.display()))?;
+    // `runtime add` before 0.5.36 stored the canonical path, which on Windows starts with \\?\ (PHP code reading
+    // this file, xe-developer's, can't open that): read as a plain path, written back plain at the next change.
+    for r in c.runtimes.values_mut() {
+        r.php = crate::platform::plain_path(&r.php);
+    }
+    Ok(c)
 }
 
 pub fn write_config(path: &Path, config: &RuntimeConfig) -> Result<()> {
