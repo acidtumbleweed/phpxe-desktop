@@ -172,6 +172,12 @@ final class Places
         return match ($m) { 'amd64', 'x86_64', 'x64' => 'x86_64', 'arm64', 'aarch64' => 'aarch64', default => $m };
     }
 
+    /** A file that runs here: executable on Linux; on Windows, which knows no executable bit, any file of a program's name. */
+    public static function Runs(string $file): bool
+    {
+        return is_file($file) && (self::IsWindows() || is_executable($file));
+    }
+
     /** The folder separator: / or \. */
     public static function Sep(): string
     {
@@ -183,11 +189,6 @@ final class Places
         return self::Env('ProgramFiles', 'C:\\Program Files');
     }
 
-    private static function Runs(string $file): bool
-    {
-        // Windows knows no executable bit: a file of a program's name runs.
-        return is_file($file) && (self::IsWindows() || is_executable($file));
-    }
 
     private static function Env(string $name, string $default): string
     {
