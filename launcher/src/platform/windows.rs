@@ -216,8 +216,8 @@ pub fn replace_file(tmp: &Path, dest: &Path) -> io::Result<()> {
     let name = dest.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     if let (Some(dir), true) = (dest.parent(), dest.exists()) {
         let aside = dir.join(format!(".{name}.old-{}", std::process::id()));
-        fs::rename(dest, &aside)?;
-        if let Err(e) = fs::rename(tmp, dest) {
+        rename_retrying(dest, &aside)?;
+        if let Err(e) = rename_retrying(tmp, dest) {
             let _ = fs::rename(&aside, dest);
             return Err(e);
         }
@@ -230,7 +230,23 @@ pub fn replace_file(tmp: &Path, dest: &Path) -> io::Result<()> {
         }
         return Ok(());
     }
-    fs::rename(tmp, dest)
+    rename_retrying(tmp, dest)
+}
+
+/// A rename that tries again for a few seconds when Windows answers "access denied" or "sharing violation": an
+/// antivirus scanning a file just written keeps it open for a moment, and a rename meanwhile fails with one of those.
+fn rename_retrying(from: &Path, to: &Path) -> io::Result<()> {
+    let mut tries = 0;
+    loop {
+        match fs::rename(from, to) {
+            Ok(()) => return Ok(()),
+            Err(e) if tries < 12 && matches!(e.raw_os_error(), Some(5) | Some(32)) => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(250));
+            }
+            Err(e) => return Err(e),
+        }
+    }
 }
 
 /// A command line for the system's shell (cmd.exe), passed through as typed.
