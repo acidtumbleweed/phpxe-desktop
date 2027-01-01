@@ -293,12 +293,15 @@ pub fn process_alive(pid: u32) -> bool {
     alive
 }
 
-/// A process's start time (100 ns units since 1601): with the pid it names one process for good, where a pid alone
-/// is given out again to some other process once this one is gone.
+/// A running process's start time (100 ns units since 1601): with the pid it names one process for good, where a
+/// pid alone is given out again to some other process once this one is gone. None once it has ended, even while
+/// something still holds a handle to it (the shell that started it, a .cmd shim): Windows keeps the process object,
+/// and its times, until the last handle closes, but that process is no longer running anything.
 pub fn process_start(pid: u32) -> Option<u64> {
     let h = open(pid, PROCESS_QUERY_LIMITED_INFORMATION)?;
+    let mut code = 0u32;
     let mut t: [FILETIME; 4] = unsafe { std::mem::zeroed() };
-    let ok = unsafe { GetProcessTimes(h, &mut t[0], &mut t[1], &mut t[2], &mut t[3]) != 0 };
+    let ok = unsafe { GetExitCodeProcess(h, &mut code) != 0 && code == STILL_ACTIVE as u32 && GetProcessTimes(h, &mut t[0], &mut t[1], &mut t[2], &mut t[3]) != 0 };
     unsafe { CloseHandle(h) };
     ok.then(|| ((t[0].dwHighDateTime as u64) << 32) | t[0].dwLowDateTime as u64)
 }

@@ -46,7 +46,8 @@ pub fn command(id: &str, json: bool, force: bool) -> Result<()> {
     if found.is_empty() {
         println!("{id} isn't running.");
     } else if running {
-        bail!("{id} is still running (pid {}): phpxe-desktop stop {id} --force ends it for good", left.iter().map(u32::to_string).collect::<Vec<_>>().join(", "));
+        let pids = crate::cache::users(&dir);
+        bail!("{id} is still running (pid {}): phpxe-desktop stop {id} --force ends it for good", pids.iter().map(u32::to_string).collect::<Vec<_>>().join(", "));
     } else {
         println!("{id} stopped ({} asked to quit, {} ended).", asked.len(), terminated.len());
     }

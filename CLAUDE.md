@@ -12,7 +12,9 @@ manifest key.
   `replace_file` (rename; Windows moves an open target aside first), `shell` (`sh -c` / `cmd /C`), `quiet` (Windows:
   CREATE_NO_WINDOW for helper commands), the PHP server's lifetime (`server_command`/`server_started`/`stop_server`:
   Linux setpgid + PDEATHSIG + SIGTERM/SIGKILL of the group; Windows a job object that kills on close), processes
-  (`process_alive`, `process_start`, `terminate`), `OS`, `exe_name` (".exe"), `release_asset`, `redirect_output`
+  (`process_alive`, `process_start` (a RUNNING process's start time: on Windows None once it ended, though a handle
+  held by whoever started it keeps the process object and its times around), `terminate`), `OS`, `exe_name`
+  (".exe"), `release_asset`, `redirect_output`
   (keep_log: dup2 / SetStdHandle), `crash_notes` (Linux: the fatal-signal handler; Windows: nothing), `attach_console`
   (first thing in main; the Windows window launcher joins the parent's console when the standard handles are empty).
   Nothing outside it may `use std::os::unix`, `libc` or `windows_sys` (`app/win.rs` uses the `windows` and
