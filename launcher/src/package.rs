@@ -63,10 +63,12 @@ pub fn build(dir: &Path, opts: &BuildOptions) -> Result<Built> {
     if !PROTECT.contains(&protect.as_str()) {
         bail!("protect is one of {} (not \"{protect}\")", PROTECT.join(", "));
     }
-    if !opts.skip_before {
+    if !opts.skip_before && !m.build.before.is_empty() {
+        // The commands get a PHP that runs here on their PATH (the one `phpxe-desktop run` would use), when there is one.
+        let php_dir = crate::runtime::system_for(&m.php).ok().and_then(|p| p.binary.parent().map(Path::to_path_buf));
         for cmd in &m.build.before {
             eprintln!("> {cmd}");
-            let status = crate::platform::shell(cmd).current_dir(dir).status().with_context(|| format!("can't run {cmd}"))?;
+            let status = crate::platform::project_command(cmd, dir, php_dir.as_deref()).status().with_context(|| format!("can't run {cmd}"))?;
             if !status.success() {
                 bail!("\"{cmd}\" failed ({status})");
             }

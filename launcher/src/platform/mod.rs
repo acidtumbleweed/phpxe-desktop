@@ -48,6 +48,38 @@ pub(crate) fn plain_path(path: &str) -> String {
     }
 }
 
+/// A project's own command (`build.before`, `dev.run`) run in its folder through the shell, with the folder of the
+/// PHP the app runs on first on the PATH: such commands say `php`, or run Composer's proxies (vendor/bin/phpxe,
+/// whose Windows .bat calls `php`), and a Windows install has no php on the PATH. On Windows a command that starts
+/// with a relative path written with slashes (vendor/bin/phpxe) is written with backslashes for cmd.
+pub fn project_command(cmd: &str, dir: &std::path::Path, php_dir: Option<&std::path::Path>) -> std::process::Command {
+    let cmd = if cfg!(windows) { backslash_head(cmd, dir) } else { cmd.to_string() };
+    let mut c = shell(&cmd);
+    c.current_dir(dir);
+    if let Some(php_dir) = php_dir.filter(|p| p.is_absolute()) {
+        let mut paths = vec![php_dir.to_path_buf()];
+        paths.extend(std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect::<Vec<_>>()).unwrap_or_default());
+        if let Ok(joined) = std::env::join_paths(paths) {
+            c.env("PATH", joined);
+        }
+    }
+    c
+}
+
+/// cmd.exe reads `vendor/bin/phpxe build` as `vendor` with switches: the first word, when it names a file under
+/// `dir` (as it is, or with one of the endings cmd tries), written with backslashes. Anything else is left alone.
+pub(crate) fn backslash_head(cmd: &str, dir: &std::path::Path) -> String {
+    let (head, rest) = cmd.split_once(' ').unwrap_or((cmd, ""));
+    if !head.contains('/') || head.starts_with('"') {
+        return cmd.to_string();
+    }
+    if !dir.join(head).exists() && !["exe", "bat", "cmd", "com"].iter().any(|e| dir.join(format!("{head}.{e}")).exists()) {
+        return cmd.to_string();
+    }
+    let head = head.replace('/', "\\");
+    if rest.is_empty() { head } else { format!("{head} {rest}") }
+}
+
 /// For tests: another process that lives until killed (ping: Windows has no sleep, and timeout needs a console).
 #[cfg(test)]
 pub fn long_lived_child() -> std::process::Child {
@@ -63,6 +95,25 @@ pub fn long_lived_child() -> std::process::Child {
 mod tests {
     use super::*;
     use std::io::{BufRead, BufReader, Write};
+
+    #[test]
+    fn project_commands_suit_cmd() {
+        let dir = std::env::temp_dir().join(format!("pxd-cmd-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("vendor/bin")).unwrap();
+        std::fs::write(dir.join("vendor/bin/phpxe"), "<?php\n").unwrap();
+        std::fs::write(dir.join("tool.bat"), "@echo off\r\n").unwrap();
+        assert_eq!(backslash_head("vendor/bin/phpxe build pages build", &dir), r"vendor\bin\phpxe build pages build");
+        assert_eq!(backslash_head("vendor/bin/phpxe", &dir), r"vendor\bin\phpxe");
+        assert_eq!(backslash_head("./tool build", &dir), r".\tool build", "found by an ending cmd tries");
+        assert_eq!(backslash_head("php tests/run.php", &dir), "php tests/run.php", "no slash in the command word");
+        assert_eq!(backslash_head("vendor/bin/missing x", &dir), "vendor/bin/missing x", "not there: left alone");
+        assert_eq!(backslash_head("\"vendor/bin/phpxe\" x", &dir), "\"vendor/bin/phpxe\" x", "quoted: left alone");
+        let c = project_command("php -v", &dir, Some(std::path::Path::new("/opt/php/bin")));
+        let path = c.get_envs().find(|(k, _)| *k == "PATH").and_then(|(_, v)| v).map(|v| v.to_string_lossy().to_string()).unwrap_or_default();
+        assert!(path.starts_with("/opt/php/bin"), "{path}");
+        assert!(project_command("php -v", &dir, Some(std::path::Path::new("php"))).get_envs().next().is_none(), "a bare name isn't a folder");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn verbatim_prefix_comes_off() {

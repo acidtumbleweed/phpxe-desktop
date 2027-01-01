@@ -362,7 +362,8 @@ fn run(args: &[&str]) -> Result<()> {
         None => runtime::system_for(&m.php)?,
     };
     // Its build step first, so the first page is current.
-    run_dev_commands(&m, &dir);
+    let php_dir = php.binary.parent().map(Path::to_path_buf);
+    run_dev_commands(&m, &dir, php_dir.as_deref());
     let app_args: Vec<String> = pos.iter().skip(1).map(|s| s.to_string()).chain(passed.iter().cloned()).collect();
     if m.is_console() {
         let places = manifest::Places::for_app(&m, crate::platform::real_path(&dir)?);
@@ -378,7 +379,7 @@ fn run_window(m: Manifest, _: PathBuf, _: runtime::Php, _: Vec<String>) -> Resul
 
 #[cfg(feature = "gui")]
 fn run_window(m: Manifest, dir: PathBuf, php: runtime::Php, app_args: Vec<String>) -> Result<()> {
-    let (m2, dir2) = (m.clone(), dir.clone());
+    let (m2, dir2, php_dir) = (m.clone(), dir.clone(), php.binary.parent().map(Path::to_path_buf));
     launch::launch(Launch {
         manifest: m,
         app_dir: dir,
@@ -389,14 +390,15 @@ fn run_window(m: Manifest, dir: PathBuf, php: runtime::Php, app_args: Vec<String
         background: app_args.iter().any(|a| a == "--phpxe-background"),
         profile: launch::profile_option(&app_args),
         file: None,
-        on_start: Some(Box::new(move |proxy| watch(m2, dir2, proxy))),
+        on_start: Some(Box::new(move |proxy| watch(m2, dir2, php_dir, proxy))),
     })
 }
 
-fn run_dev_commands(m: &Manifest, dir: &Path) -> bool {
+/// The manifest's dev.run commands, with the app's PHP (`php_dir`) first on their PATH.
+fn run_dev_commands(m: &Manifest, dir: &Path, php_dir: Option<&Path>) -> bool {
     for cmd in &m.dev.run {
         eprintln!("> {cmd}");
-        match crate::platform::shell(cmd).current_dir(dir).status() {
+        match crate::platform::project_command(cmd, dir, php_dir).status() {
             Ok(s) if s.success() => {}
             Ok(s) => {
                 eprintln!("\"{cmd}\" failed ({s})");
@@ -416,7 +418,7 @@ fn run_dev_commands(m: &Manifest, dir: &Path) -> bool {
 const WATCH_IGNORED: &[&str] = &[".git/", "vendor/", "node_modules/", "dist/", "build/", "storage/", "*.sqlite", "*.sqlite-*", "*.db", "*.log", ".phpxe-desktop/"];
 
 #[cfg(feature = "gui")]
-fn watch(m: Manifest, dir: PathBuf, proxy: EventLoopProxy<UserEvent>) {
+fn watch(m: Manifest, dir: PathBuf, php_dir: Option<PathBuf>, proxy: EventLoopProxy<UserEvent>) {
     std::thread::spawn(move || {
         let mut ignore: Vec<String> = WATCH_IGNORED.iter().map(|s| s.to_string()).collect();
         ignore.extend(m.dev.ignore.iter().cloned());
@@ -447,7 +449,7 @@ fn watch(m: Manifest, dir: PathBuf, proxy: EventLoopProxy<UserEvent>) {
                 std::thread::sleep(Duration::from_millis(150));
                 last = snapshot();
                 eprintln!("Changed: reloading");
-                if run_dev_commands(&m, &dir) && proxy.send_event(UserEvent::Reload).is_err() {
+                if run_dev_commands(&m, &dir, php_dir.as_deref()) && proxy.send_event(UserEvent::Reload).is_err() {
                     return;
                 }
             }

@@ -11,7 +11,10 @@ manifest key.
   `trusted_program`, `random_bytes`, `exec` (Unix exec; Windows: run the child, pass its exit code, Ctrl-C left to it),
   `replace_file` (rename; Windows moves an open target aside first), `real_path` (`fs::canonicalize` without the
   `\\?\` Windows puts in front: use it for any path that is printed, sent to PHP or a page (`open_url`, the app dir,
-  `runtime add`) or stored; plain `canonicalize` only to compare two paths), `shell` (`sh -c` / `cmd /C`), `quiet` (Windows:
+  `runtime add`) or stored; plain `canonicalize` only to compare two paths), `project_command` (a manifest's
+  `build.before`/`dev.run` command: the shell in the app's folder with the app's PHP first on the PATH, since such
+  commands say `php` or run Composer's proxies and a Windows install has no php on the PATH; on Windows a leading
+  `vendor/bin/x` is written with backslashes for cmd), `shell` (`sh -c` / `cmd /C`), `quiet` (Windows:
   CREATE_NO_WINDOW for helper commands), the PHP server's lifetime (`server_command`/`server_started`/`stop_server`:
   Linux setpgid + PDEATHSIG + SIGTERM/SIGKILL of the group; Windows a job object that kills on close), processes
   (`process_alive`, `process_start` (a RUNNING process's start time: on Windows None once it ended, though a handle
