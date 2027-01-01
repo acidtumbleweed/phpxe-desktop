@@ -18,7 +18,12 @@ xe-widget, the board for apps' widgets):
 curl -fsSL https://raw.githubusercontent.com/acidtumbleweed/phpxe-desktop/main/install.sh | bash
 ```
 
-To make apps too (build tools, PHP, Composer, Rust): add `-s -- --dev`, or answer yes when it asks.
+To make apps too (build tools, PHP, Composer, Rust): add `-s -- --dev`, or answer yes when it asks. On Windows, in
+PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/acidtumbleweed/phpxe-desktop/main/install.ps1 | iex
+```
 
 ```bash
 phpxe-desktop new notes          # a new app from the template (--template todo: the to-do app), composer install included
@@ -35,7 +40,7 @@ curl -fsSL https://raw.githubusercontent.com/acidtumbleweed/phpxe-desktop/main/i
 curl -fsSL https://raw.githubusercontent.com/acidtumbleweed/phpxe-desktop/main/install.sh | bash -s -- --dev
 ```
 
-`install.sh` (also `bash install.sh` from a copy of the repository) does, in order:
+`install.sh` (also `bash install.sh` from a copy of the repository) does, in order (Windows: `install.ps1`, below):
 
 1. **Libraries for app windows**: WebKitGTK 4.1, GTK 3, libxdo, through apt, dnf, pacman or zypper (sudo asks for your
    password; skipped when they're there), and the GStreamer plugins video in a window needs (good, bad, libav: VP8/VP9,
@@ -60,6 +65,18 @@ updates phpxe-desktop, xe-market, xe-control and xe-widget. A downloaded `phpxe-
 | `phpxe-desktop setup [--system]` | Install this file as the `phpxe-desktop` command (`~/.local/bin`, or `/usr/local/bin`); says whether `PATH` finds it. |
 | `phpxe-desktop setup --uninstall [--system]` | Remove it (packed runtimes stay in `~/.local/share/phpxe-desktop`). |
 | `phpxe-desktop update [--version v0.2.0] [--force]` | Download the newest release, check it, replace the installed command. |
+
+**Windows**: `install.ps1` does the same in PowerShell, with `irm … | iex` (the command above; options with
+`& ([scriptblock]::Create((irm …/install.ps1))) -Dev`, or save it and run `.\install.ps1 -Dev`): (1) the **WebView2
+runtime** app windows draw with (part of Windows 11 and of Windows 10 with Edge; when it's missing, Microsoft's
+Evergreen bootstrapper installs it), (2) **phpxe-desktop** (`phpxe-desktop-windows-x86_64.exe`, sha256-checked,
+`setup` into `%LOCALAPPDATA%\phpxe-desktop\bin`, on your PATH from the next terminal; `-System` = Program Files, from
+an administrator's PowerShell), (3) **xe-market, xe-control and xe-widget**, signature-checked against the same keys
+and added to the Start Menu (one without a Windows release yet is skipped: run it again later), (4) with `-Dev` (or
+yes when asked): Git, Rust and the Visual Studio Build Tools through winget, a static PHP from the runtimes index for
+`phpxe-desktop run` (`runtime fetch` + `runtime add`) and Composer from getcomposer.org as `composer.cmd` beside the
+commands. `-NoMarket`, `-NoControl`, `-NoWidget`, `-NoDeps` (no WebView2 or winget installs), `-Version v0.5.34`,
+`-Yes` as on Linux.
 
 ## How it works
 
@@ -703,8 +720,8 @@ exactly those entries back. Apps and PHP talk over a loopback TCP port with a ke
 `%LOCALAPPDATA%\phpxe-desktop\run` instead of a Unix socket. Releases carry `phpxe-desktop-windows-x86_64.exe` and
 `phpxe-desktop-console-windows-x86_64.exe` (with `.sha256` files), the runtimes index lists static PHPs for
 `x86_64-windows` (no pcntl or posix there), and `build --target x86_64-windows` makes a Windows app from Linux (and
-the other way round). Not there yet: a one-command Windows installer. CI builds both launchers on Windows and runs them
-end to end (`tests/e2e-windows.ps1`: console apps, and a window app started, checked, stopped, installed with a file
+the other way round); `install.ps1` is the one-command installer ("Install the tool"). CI builds both launchers on
+Windows and runs them end to end (`tests/e2e-windows.ps1`: console apps, and a window app started, checked, stopped, installed with a file
 type and uninstalled).
 
 ## Layout

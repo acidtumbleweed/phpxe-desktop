@@ -175,7 +175,13 @@ manifest key.
   (.sha256) + the same install; no command from a file that isn't the installed one = `offer()` (tty prompt, else an rfd
   dialog). `install.sh` = the one-command installer (curl | bash: distro libraries, the
   command + PATH lines, xe-market, xe-control and xe-widget (`install_app`; xe-widget's autostart stays the person's choice) checked against `market_keys` and pinned in xe-market's settings, `--dev` tools; keep it
-  shellcheck-clean and its questions on /dev/tty). `runtime fetch` uses the same `download()`. `new` = `TEMPLATES` (hello,
+  shellcheck-clean and its questions on /dev/tty). `install.ps1` = the same for Windows (`irm … | iex`: WebView2 from
+  Microsoft's bootstrapper when the EdgeUpdate client key has no `pv`, `phpxe-desktop-windows-x86_64.exe` + `.sha256`
+  → `setup`, the apps' `<name>-windows-x86_64.exe` + `.sig` through `verify --public` with the same keys, keys in
+  `%APPDATA%\com.acidtumbleweed.xemarket\settings.json`, `-Dev` = winget Git.Git / Rustlang.Rustup /
+  Microsoft.VisualStudio.2022.BuildTools + `runtime fetch`/`runtime add` + Composer as `bin\composer.cmd`); it never
+  `exit`s (under `iex` that closes the window: `Fail` throws `$stopped`), helpers first, `Main` last; parse-check it
+  with PowerShell's `Parser::ParseFile` (pwsh runs on Linux; the install itself only on Windows). `runtime fetch` uses the same `download()`. `new` = `TEMPLATES` (hello,
   todo: examples/* via include_str!; `personalise()` swaps name/id/slug) + `composer install`.
 - **Dialogs** run on the UI thread (`ui::file_dialog`, `ui::message_box`: `dialog.*` and `fatal`). Linux:
   `gtk::FileChooserNative` and `gtk::MessageDialog`, never rfd's once the event loop runs: rfd hands them to a GTK
