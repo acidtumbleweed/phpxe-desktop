@@ -121,7 +121,7 @@ const RUNTIME: &str = "runtime/";
 
 /// Where shared runtimes are unpacked: `<cache>/phpxe-desktop/runtimes`.
 pub fn runtimes_root() -> PathBuf {
-    dirs::cache_dir().unwrap_or_else(|| PathBuf::from("/tmp")).join("phpxe-desktop/runtimes")
+    dirs::cache_dir().unwrap_or_else(|| PathBuf::from("/tmp")).join("phpxe-desktop").join("runtimes")
 }
 
 /// The id of the runtime a zip carries (None without one): a hash of its files' names, sizes and CRCs, read from the

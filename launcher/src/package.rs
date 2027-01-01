@@ -201,7 +201,7 @@ fn release_launcher_file(console: bool, target: &str) -> Result<PathBuf> {
             return Ok(p);
         }
     }
-    let cache = dirs::cache_dir().unwrap_or_else(|| PathBuf::from("/tmp")).join("phpxe-desktop/launchers");
+    let cache = dirs::cache_dir().unwrap_or_else(|| PathBuf::from("/tmp")).join("phpxe-desktop").join("launchers");
     let path = cache.join(format!("{asset}-{version}"));
     if !path.is_file() {
         let tmp = TempDir::new("launcher")?;
@@ -430,7 +430,7 @@ pub fn glob(pattern: &str, text: &str) -> bool {
 
 /// Where `runtime pack` and `runtime import` keep runtimes for bundling.
 pub fn store() -> PathBuf {
-    dirs::data_dir().unwrap_or_else(|| PathBuf::from("/tmp")).join("phpxe-desktop/runtimes")
+    dirs::data_dir().unwrap_or_else(|| PathBuf::from("/tmp")).join("phpxe-desktop").join("runtimes")
 }
 
 /// The runtimes in the store: (name, folder, info).

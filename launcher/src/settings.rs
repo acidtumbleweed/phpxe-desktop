@@ -84,7 +84,7 @@ pub struct Var {
 pub fn path() -> PathBuf {
     match std::env::var_os("PHPXE_SETTINGS") {
         Some(p) => PathBuf::from(p),
-        None => dirs::config_dir().unwrap_or_else(|| PathBuf::from("/tmp")).join("phpxe-desktop/settings.json"),
+        None => dirs::config_dir().unwrap_or_else(|| PathBuf::from("/tmp")).join("phpxe-desktop").join("settings.json"),
     }
 }
 

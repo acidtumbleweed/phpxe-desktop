@@ -213,7 +213,7 @@ pub fn start(php: &Php, m: &Manifest, places: &Places, opts: &Options) -> Result
     }
     let token = token();
     let secret = if m.local_api.is_empty() { String::new() } else { self::token() };
-    let log = if opts.dev { None } else { Some(places.cache.join("logs/php.log")) };
+    let log = if opts.dev { None } else { Some(places.cache.join("logs").join("php.log")) };
     let mut last = String::new();
     // The same port every run when it's free, so the window's storage (localStorage, IndexedDB) belongs to one
     // address and stays; another one when something else has it.

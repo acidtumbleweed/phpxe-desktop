@@ -74,7 +74,7 @@ pub struct RuntimeInfo {
 /// The runtime folder inside an unpacked app (or any runtime folder).
 pub fn bundled(dir: &Path) -> Result<Php> {
     let info: RuntimeInfo = serde_json::from_str(&fs::read_to_string(dir.join("runtime.json")).context("the bundled PHP has no runtime.json")?)?;
-    let binary = [dir.join("bin/php"), dir.join("bin/php.exe")].into_iter().find(|p| p.exists()).unwrap_or_else(|| dir.join("bin").join(crate::platform::exe_name("php")));
+    let binary = [dir.join("bin").join("php"), dir.join("bin").join("php.exe")].into_iter().find(|p| p.exists()).unwrap_or_else(|| dir.join("bin").join(crate::platform::exe_name("php")));
     if !binary.exists() {
         bail!("the bundled PHP is missing ({})", binary.display());
     }
@@ -127,7 +127,7 @@ pub struct SystemRuntime {
 }
 
 pub fn user_config_path() -> PathBuf {
-    dirs::config_dir().unwrap_or_else(|| PathBuf::from("/tmp")).join("phpxe-desktop/runtimes.json")
+    dirs::config_dir().unwrap_or_else(|| PathBuf::from("/tmp")).join("phpxe-desktop").join("runtimes.json")
 }
 
 pub fn system_config_path() -> PathBuf {
@@ -236,7 +236,7 @@ pub fn probe(binary: &Path, args: Vec<String>, env: Vec<(String, String)>, sourc
         meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()),
         args.join(" ")
     );
-    let cache_file = dirs::cache_dir().unwrap_or_else(|| PathBuf::from("/tmp")).join("phpxe-desktop/probes.json");
+    let cache_file = dirs::cache_dir().unwrap_or_else(|| PathBuf::from("/tmp")).join("phpxe-desktop").join("probes.json");
     let mut cache: BTreeMap<String, (String, Vec<String>)> =
         fs::read_to_string(&cache_file).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
     let (version, extensions) = match cache.get(&key) {

@@ -63,7 +63,7 @@ pub fn command_version() -> Option<String> {
 /// Where versions of the command are kept side by side, for apps that need another one than the shared command:
 /// `<data>/phpxe-desktop/versions/<version>/phpxe-desktop` (xe-market puts them there, checked like the command).
 pub fn versions_dir() -> std::path::PathBuf {
-    dirs::data_dir().unwrap_or_else(|| std::path::PathBuf::from("/tmp")).join("phpxe-desktop/versions")
+    dirs::data_dir().unwrap_or_else(|| std::path::PathBuf::from("/tmp")).join("phpxe-desktop").join("versions")
 }
 
 /// The stored versions of the command, newest first.

@@ -79,7 +79,7 @@ fn places_of(id: &str, system: bool) -> Places2 {
     let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/tmp"));
     let share = dirs::data_dir().unwrap_or_else(|| home.join(".local/share"));
     Places2 {
-        base: share.join("phpxe-desktop/apps").join(id),
+        base: share.join("phpxe-desktop").join("apps").join(id),
         bin: home.join(".local/bin"),
         applications: share.join("applications"),
         icons: share.join("icons/hicolor"),
