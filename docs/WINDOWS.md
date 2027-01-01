@@ -70,6 +70,11 @@ builds) on the one under **`%APPDATA%`**. Security software treats each `php.exe
 - **A new window is cut to the screen.** Windows gives a window exactly the size its manifest asks for; on a laptop
   scaled to 150% that can be taller than the room above the taskbar. The launcher cuts a new window to its screen's
   work area and moves it inside before showing it (releases after 0.5.36).
+- **Several PHPs instead of one.** PHP's built-in server can only share its work between workers where it can fork,
+  which Windows can't: there it answered one request at a time, so a page's requests queued behind each other and
+  one slow request held up the whole app. The launcher starts one PHP server per worker (`php.workers`, 4 unless the
+  manifest says otherwise) and a front door on the window's port that hands each connection to the least busy one
+  (releases after 0.5.36). Task Manager shows that many `php.exe` per app; `PHPXE_SERVER_POOL=0` goes back to one.
 - **No php on the PATH.** The installer registers a PHP with phpxe-desktop instead of putting one on the PATH (see
   "Making apps").
 - **A program PHP starts ends with the app** (the PHP server lives in a job object that is closed with it). Apps that
@@ -291,3 +296,4 @@ Sources panel and the "Last looked" line carry the system's own reason).
 | `require(\\?\C:\…)`: Failed to open stream | a launcher older than 0.5.36 | update: the installer again |
 | 'php' is not recognized | a script says `php` | [Making apps](#making-apps-on-windows) |
 | A window reaches under the taskbar | launcher 0.5.36 or older | update: the installer again |
+| Everything in an app is slow, clicks wait for each other | launcher 0.5.36 or older: one PHP answering one request at a time | update: the installer again |

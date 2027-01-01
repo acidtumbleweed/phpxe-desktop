@@ -93,7 +93,13 @@ manifest key.
   without downloading, `runtime import` stores a foreign runtime without running it, `runtime fetch --target`),
   `dist/<command>.exe` for windows targets, protect uses this computer's PHP. e2e: "built for another system".
 - **Server** (`server.rs`): `php -S 127.0.0.1:<port> -t docroot router.php`, own process group + PDEATHSIG, port
-  stable per id (`stable_port`) so the webview's storage stays, workers 4. `assets/router.php`: Host check, token
+  stable per id (`stable_port`) so the webview's storage stays, workers 4. **Windows = a pool** (`pooled()`: PHP's
+  PHP_CLI_SERVER_WORKERS needs fork, so one server answered one request at a time there): one `php -S` per worker on
+  ports of their own + `Door` (the launcher listens on the window's port and passes each connection, bytes untouched,
+  to the server with the fewest open; threads), `Server.children`, `stop` closes the door; env `PHPXE_PORT` = the
+  window's port (router.php's Host check uses it, not SERVER_PORT, which is a pool member's); `PHPXE_SERVER_POOL=1|0`
+  forces it on any system (on Linux each member then also forks PHP's own workers: only for tests). Apps never read
+  `$_SERVER['SERVER_PORT']`: the Host header or PHPXE_PORT. `assets/router.php`: Host check, token
   (`?__phpxe=` → HttpOnly cookie → 303), mounts (realpath inside; html/svg/xml get `CSP: sandbox`), docroot files
   (never .php, never a hidden segment but .well-known/), else the entry. `$serve` = ETag/Last-Modified → 304, one
   Range → 206 (416), HEAD, nosniff. It

@@ -17,7 +17,8 @@
 
 $token = (string)getenv('PHPXE_TOKEN');
 $host = $_SERVER['HTTP_HOST'] ?? '';
-if ($token === '' || $host !== '127.0.0.1:' . $_SERVER['SERVER_PORT'])
+// PHPXE_PORT = the port windows use: this server's own, or the launcher's front door when several PHPs share the work.
+if ($token === '' || $host !== '127.0.0.1:' . (getenv('PHPXE_PORT') ?: $_SERVER['SERVER_PORT']))
 {
     http_response_code(403);
     header('Content-Type: text/plain');

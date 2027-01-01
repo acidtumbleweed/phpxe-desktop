@@ -200,7 +200,7 @@ An app is a folder with a `phpxe-desktop.json`:
 | `php.version` | A range: `>=8.2`, `^8.3`, `>=8.2 <8.5`, `^7.4 \|\| ^8.2`. |
 | `php.extensions` | Extensions the app needs, checked before it starts and before a build bundles a PHP. |
 | `php.ini` | php.ini settings, passed as `-d`. |
-| `php.workers` | How many requests PHP answers at once (default 4). |
+| `php.workers` | How many requests PHP answers at once (default 4). On Linux they're PHP's own workers; on Windows, where PHP's server can't have any, the launcher runs that many PHP servers behind the window's port. |
 | `php.port` | A fixed port (default: one derived from the id, the same every run while it's free, so the window's localStorage stays). |
 | `requires` | What else it needs, by version range: `phpxe-desktop` (the installed command, for apps that run it) and other apps by id, e.g. `{"phpxe-desktop": ">=0.5.6", "com.acidtumbleweed.xeagent": "^0.2"}`. See [What an app needs](#what-an-app-needs). |
 | `window.*` | `title` (default: the page's `<title>`), `width`, `height`, `minWidth`, `minHeight`, `resizable`, `fullscreen`, `maximized`, `decorations`, `icon` (PNG or SVG), `background` (`#rrggbb` while loading), `contextMenu` (the browser's right-click menu; text fields always keep theirs), `thirdPartyCookies` (let other sites' frames inside the app keep cookies; WebKitGTK refuses them by default, and some embedded players need them to play), `backend` (`x11` or `wayland`: the display the app's windows prefer, falling back to the other; `x11` for apps that place their own windows, such as desktop widgets, which Wayland doesn't allow). |
