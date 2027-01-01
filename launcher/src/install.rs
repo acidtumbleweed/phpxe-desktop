@@ -158,16 +158,17 @@ pub fn install(m: &Manifest, file: &Path, app: &Places, php: &Php, system: bool)
         let tmp = p.base.join(format!(".{command}.partial"));
         fs::copy(file, &tmp).with_context(|| format!("can't copy to {}", tmp.display()))?;
         crate::platform::make_executable(&tmp)?;
-        crate::platform::replace_file(&tmp, &target)?;
+        crate::platform::replace_file(&tmp, &target).with_context(|| format!("can't put {} in place", target.display()))?;
     }
 
     // The command.
-    fs::create_dir_all(&p.bin)?;
+    fs::create_dir_all(&p.bin).with_context(|| format!("can't create {}", p.bin.display()))?;
     files.push(link_command(&p, &command, &target)?);
 
     if m.is_console() {
         let record = Installed { id: m.id.clone(), version: m.version.clone(), file: target.clone(), system, files, kind: m.kind.clone(), command: command.clone(), name: m.name.clone(), requires: m.requires.clone(), offers: m.offers.clone(), registry: vec![], cache: m.cache.clone() };
-        fs::write(p.base.join("installed.json"), serde_json::to_string_pretty(&record)?)?;
+        let json = p.base.join("installed.json");
+        fs::write(&json, serde_json::to_string_pretty(&record)?).with_context(|| format!("can't write {}", json.display()))?;
         if let Some(script) = &m.install.after_install {
             hook(m, app, php, script, "after install");
         }
@@ -249,7 +250,7 @@ pub fn install(m: &Manifest, file: &Path, app: &Places, php: &Php, system: bool)
         xml += "</mime-info>\n";
         let to = p.mime.join("packages").join(format!("{}.xml", m.id));
         fs::create_dir_all(to.parent().unwrap())?;
-        fs::write(&to, xml)?;
+        fs::write(&to, xml).with_context(|| format!("can't write {}", to.display()))?;
         files.push(to);
     }
 
@@ -283,15 +284,16 @@ pub fn install(m: &Manifest, file: &Path, app: &Places, php: &Php, system: bool)
             entry += &format!("MimeType={};\n", mime_types.join(";"));
         }
         let desktop = p.applications.join(format!("{}.desktop", m.id));
-        fs::create_dir_all(&p.applications)?;
-        fs::write(&desktop, entry)?;
+        fs::create_dir_all(&p.applications).with_context(|| format!("can't create {}", p.applications.display()))?;
+        fs::write(&desktop, entry).with_context(|| format!("can't write {}", desktop.display()))?;
         crate::platform::make_executable(&desktop)?;
         files.push(desktop);
     }
 
     refresh(&p);
     let record = Installed { id: m.id.clone(), version: m.version.clone(), file: target.clone(), system, files, kind: m.kind.clone(), command: command.clone(), name: m.name.clone(), requires: m.requires.clone(), offers: m.offers.clone(), registry, cache: m.cache.clone() };
-    fs::write(p.base.join("installed.json"), serde_json::to_string_pretty(&record)?)?;
+    let json = p.base.join("installed.json");
+    fs::write(&json, serde_json::to_string_pretty(&record)?).with_context(|| format!("can't write {}", json.display()))?;
     // Start at login, unless the person already chose (a system install leaves it to each person: app.autostart).
     if m.background.autostart && !system && !crate::autostart::decided(m) {
         if let Err(e) = crate::autostart::set(m, true) {
@@ -333,7 +335,7 @@ fn link_command(p: &Places2, command: &str, target: &Path) -> Result<PathBuf> {
             bail!("{} already exists and isn't this app's: set install.command to another name", link.display());
         }
     }
-    fs::write(&link, format!("@echo off\r\n\"{}\" %*\r\n", target.display()))?;
+    fs::write(&link, format!("@echo off\r\n\"{}\" %*\r\n", target.display())).with_context(|| format!("can't write the command {}", link.display()))?;
     Ok(link)
 }
 

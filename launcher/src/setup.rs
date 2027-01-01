@@ -108,7 +108,13 @@ fn after_install(dest: &Path) {
             println!("{} is on your PATH from the next terminal you open: type `{NAME}` there to use it. Start with `{NAME} doctor`.", dir.display());
             return;
         }
-        Ok(false) => {}
+        Ok(false) => {
+            // Already on the user's PATH (the registry), only not in this terminal's: the shell advice below is Unix's.
+            if !path_has(dir) {
+                println!("{} is on your PATH in every new terminal: type `{NAME}` there to use it. Start with `{NAME} doctor`.", dir.display());
+                return;
+            }
+        }
         Err(e) => {
             println!("Note: {} couldn't be added to your PATH ({e:#}): run it as {}.", dir.display(), dest.display());
             return;

@@ -292,8 +292,11 @@ function Install-DevTools {
     if ($php -and (((Lines $pxd @('runtime', 'list')) -join "`n") -notmatch 'default')) {
         Run $pxd @('runtime', 'add', $php.FullName) | Out-Null
     }
-    if (Get-Command composer -ErrorAction SilentlyContinue) {
-        Note "Composer is here: $((Lines 'composer' @('--version')) | Select-Object -First 1)"
+    # A composer command that answers is kept; one whose PHP went missing (its .cmd names a php.exe that's gone) is
+    # set up again.
+    $have = if (Get-Command composer -ErrorAction SilentlyContinue) { (Lines 'composer' @('--version')) -join "`n" } else { '' }
+    if ($have -match 'Composer version') {
+        Note "Composer is here: $(($have -split "`n")[0])"
     } elseif ($php) {
         $installer = Join-Path $work 'composer-setup.php'
         $sigFile = Join-Path $work 'installer.sig'
@@ -309,8 +312,12 @@ function Install-DevTools {
             Lines $php.FullName @($installer, '--quiet', "--install-dir=$bin", '--filename=composer') | Out-Null
             # composer.phar runs through the same PHP from a .cmd shim beside the other commands.
             $shim = "@echo off`r`n`"$($php.FullName)`" `"$bin\composer`" %*`r`n"
-            [IO.File]::WriteAllText((Join-Path $bin 'composer.cmd'), $shim)
-            Note "Composer: $bin\composer.cmd"
+            try {
+                [IO.File]::WriteAllText((Join-Path $bin 'composer.cmd'), $shim)
+                Note "Composer: $bin\composer.cmd"
+            } catch {
+                Note "Composer's command couldn't be written ($($_.Exception.Message)): is $bin guarded by your antivirus?"
+            }
         } else {
             Note "Composer's installer didn't match its checksum: skipped (see getcomposer.org)."
         }
