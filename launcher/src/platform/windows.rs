@@ -23,6 +23,11 @@ use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
     SetInformationJobObject,
 };
+use windows_sys::Win32::System::Registry::{
+    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WRITE, REG_NONE, REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey, RegCreateKeyExW, RegDeleteTreeW,
+    RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
+};
+use windows_sys::Win32::UI::Shell::{SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify};
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, GetExitCodeProcess, GetProcessTimes, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, TerminateProcess,
 };
@@ -317,7 +322,7 @@ pub fn terminate(pid: u32, _force: bool) {
     }
 }
 
-// region Windows only: the Start Menu, the user's PATH, icons, starting at login
+// region Windows only: the Start Menu, the user's PATH, icons, starting at login, file types
 
 /// The folder of this user's (or everyone's) Start Menu entries.
 pub fn start_menu_dir(system: bool) -> Result<PathBuf> {
@@ -409,6 +414,190 @@ pub fn run_at_login(id: &str, command: Option<&str>) -> Result<()> {
         bail!("the registry refused: {}", String::from_utf8_lossy(&out.stderr).trim());
     }
     Ok(())
+}
+
+/// A file type an app owns, for the registry: the extension with its dot (".xcell"), its MIME type and what such files
+/// are called.
+pub struct FileTypeReg {
+    pub ext: String,
+    pub mime: String,
+    pub label: String,
+}
+
+/// Registers an app's own file types with the registry's classes (this user's, under HKCU\Software\Classes; or
+/// everyone's under HKLM for a system install): each extension gets a program id `<app id><ext>` holding the label,
+/// the app's icon and "open" = the app with the file, is offered under "Open with" (OpenWithProgids), and becomes the
+/// extension's default when no program has claimed it (a person's own choice in Explorer wins over that anyway).
+/// Returns what was made, in the form `unregister_file_types` takes back: `class:<program id>` (a key to remove) and
+/// `ext:<.ext>|<program id>|new|default|openwith` (the extension was made for it, only given its default, or only
+/// offered).
+pub fn register_file_types(id: &str, exe: &Path, icon: Option<&Path>, types: &[FileTypeReg], system: bool) -> Result<Vec<String>> {
+    let mut made = Vec::new();
+    for t in types {
+        let progid = format!("{id}{}", t.ext);
+        let key = RegKey::create(system, &progid)?;
+        key.set_string(None, &t.label)?;
+        if let Some(icon) = icon {
+            RegKey::create(system, &format!(r"{progid}\DefaultIcon"))?.set_string(None, &format!("{},0", icon.display()))?;
+        }
+        RegKey::create(system, &format!(r"{progid}\shell\open\command"))?.set_string(None, &format!("\"{}\" \"%1\"", exe.display()))?;
+        made.push(format!("class:{progid}"));
+        let existed = RegKey::open(system, &t.ext).is_some();
+        let ext = RegKey::create(system, &t.ext)?;
+        let how = match ext.get_string(None) {
+            Some(other) if other != progid => "openwith",
+            _ => {
+                ext.set_string(None, &progid)?;
+                ext.set_string(Some("Content Type"), &t.mime)?;
+                if existed { "default" } else { "new" }
+            }
+        };
+        RegKey::create(system, &format!(r"{}\OpenWithProgids", t.ext))?.set_none(&progid)?;
+        made.push(format!("ext:{}|{progid}|{how}", t.ext));
+    }
+    if !made.is_empty() {
+        assoc_changed();
+    }
+    Ok(made)
+}
+
+/// Takes back what `register_file_types` made: the program ids go; an extension made for the app goes with them when
+/// it still points at the app (another program's claim since stays), one only given its default loses that default
+/// and content type when they're still the app's, and the "Open with" entry goes either way.
+pub fn unregister_file_types(entries: &[String], system: bool) {
+    let mut changed = false;
+    for e in entries {
+        if let Some(progid) = e.strip_prefix("class:") {
+            RegKey::delete_tree(system, progid);
+            changed = true;
+        } else if let Some(rest) = e.strip_prefix("ext:") {
+            let mut parts = rest.split('|');
+            let (Some(ext), Some(progid), Some(how)) = (parts.next(), parts.next(), parts.next()) else { continue };
+            if let Some(k) = RegKey::open(system, &format!(r"{ext}\OpenWithProgids")) {
+                k.delete_value(progid);
+            }
+            let Some(k) = RegKey::open(system, ext) else { continue };
+            if k.get_string(None).as_deref() == Some(progid) {
+                match how {
+                    "new" => {
+                        drop(k);
+                        RegKey::delete_tree(system, ext);
+                    }
+                    "default" => {
+                        k.delete_value("");
+                        k.delete_value("Content Type");
+                    }
+                    _ => {}
+                }
+            }
+            changed = true;
+        }
+    }
+    if changed {
+        assoc_changed();
+    }
+}
+
+/// Tells Explorer the file associations changed (icons and "open with" lists are refreshed).
+fn assoc_changed() {
+    unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED as i32, SHCNF_IDLIST, std::ptr::null(), std::ptr::null()) };
+}
+
+/// A UTF-16 string with its terminator, for the registry functions.
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// An open registry key under Software\Classes (HKCU, or HKLM for everyone), closed when dropped.
+struct RegKey(HKEY);
+
+impl RegKey {
+    fn root(system: bool) -> HKEY {
+        if system { HKEY_LOCAL_MACHINE } else { HKEY_CURRENT_USER }
+    }
+
+    fn path(sub: &str) -> Vec<u16> {
+        wide(&format!(r"Software\Classes\{sub}"))
+    }
+
+    /// Opens the key, making it if it isn't there.
+    fn create(system: bool, sub: &str) -> Result<RegKey> {
+        let mut h: HKEY = std::ptr::null_mut();
+        let path = Self::path(sub);
+        // SAFETY: valid pointers for the call's duration; the handle is closed in Drop.
+        let r = unsafe { RegCreateKeyExW(Self::root(system), path.as_ptr(), 0, std::ptr::null(), REG_OPTION_NON_VOLATILE, KEY_READ | KEY_WRITE, std::ptr::null(), &mut h, std::ptr::null_mut()) };
+        if r != 0 {
+            bail!("the registry refused Software\\Classes\\{sub} (error {r})");
+        }
+        Ok(RegKey(h))
+    }
+
+    /// Opens an existing key, to read and change it; None when it isn't there (or can't be opened).
+    fn open(system: bool, sub: &str) -> Option<RegKey> {
+        let mut h: HKEY = std::ptr::null_mut();
+        let path = Self::path(sub);
+        let r = unsafe { RegOpenKeyExW(Self::root(system), path.as_ptr(), 0, KEY_READ | KEY_WRITE, &mut h) };
+        (r == 0).then_some(RegKey(h))
+    }
+
+    /// The key and everything under it, gone (nothing happens when it isn't there).
+    fn delete_tree(system: bool, sub: &str) {
+        let path = Self::path(sub);
+        unsafe { RegDeleteTreeW(Self::root(system), path.as_ptr()) };
+    }
+
+    /// A string value (None = the key's default value).
+    fn set_string(&self, name: Option<&str>, value: &str) -> Result<()> {
+        let n = wide(name.unwrap_or(""));
+        let v = wide(value);
+        let bytes = v.len() * 2;
+        let r = unsafe { RegSetValueExW(self.0, n.as_ptr(), 0, REG_SZ, v.as_ptr() as *const u8, bytes as u32) };
+        if r != 0 {
+            bail!("the registry refused a value (error {r})");
+        }
+        Ok(())
+    }
+
+    /// An empty value of no type (how Windows marks an entry in OpenWithProgids).
+    fn set_none(&self, name: &str) -> Result<()> {
+        let n = wide(name);
+        let r = unsafe { RegSetValueExW(self.0, n.as_ptr(), 0, REG_NONE, std::ptr::null(), 0) };
+        if r != 0 {
+            bail!("the registry refused a value (error {r})");
+        }
+        Ok(())
+    }
+
+    /// A string value's text (None = the default value); None when it isn't there, isn't a string, or is empty.
+    fn get_string(&self, name: Option<&str>) -> Option<String> {
+        let n = wide(name.unwrap_or(""));
+        let mut kind = 0u32;
+        let mut size = 0u32;
+        let r = unsafe { RegQueryValueExW(self.0, n.as_ptr(), std::ptr::null(), &mut kind, std::ptr::null_mut(), &mut size) };
+        if r != 0 || kind != REG_SZ || size < 2 {
+            return None;
+        }
+        let mut buf = vec![0u16; size as usize / 2 + 1];
+        let mut got = (buf.len() * 2) as u32;
+        let r = unsafe { RegQueryValueExW(self.0, n.as_ptr(), std::ptr::null(), &mut kind, buf.as_mut_ptr() as *mut u8, &mut got) };
+        if r != 0 {
+            return None;
+        }
+        let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        Some(String::from_utf16_lossy(&buf[..end])).filter(|s| !s.is_empty())
+    }
+
+    /// Removes a value ("" = the default value); nothing happens when it isn't there.
+    fn delete_value(&self, name: &str) {
+        let n = wide(name);
+        unsafe { RegDeleteValueW(self.0, n.as_ptr()) };
+    }
+}
+
+impl Drop for RegKey {
+    fn drop(&mut self) {
+        unsafe { RegCloseKey(self.0) };
+    }
 }
 
 /// A Windows icon file (.ico) from a PNG: the picture at 256 pixels at most (scaled down when bigger, padded square),

@@ -35,6 +35,9 @@ pub struct Installed {
     /// The manifest's `offers` (what it offers other apps, by their id), read by those apps without starting this one.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub offers: std::collections::BTreeMap<String, serde_json::Value>,
+    /// Windows: the registry entries its file types made (`platform::register_file_types`), taken back on uninstall.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub registry: Vec<String>,
     /// The manifest's `cache` (what it keeps in its cache folder), for `phpxe-desktop cache` when the file can't be read.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cache: Vec<crate::manifest::CacheEntry>,
@@ -163,7 +166,7 @@ pub fn install(m: &Manifest, file: &Path, app: &Places, php: &Php, system: bool)
     files.push(link_command(&p, &command, &target)?);
 
     if m.is_console() {
-        let record = Installed { id: m.id.clone(), version: m.version.clone(), file: target.clone(), system, files, kind: m.kind.clone(), command: command.clone(), name: m.name.clone(), requires: m.requires.clone(), offers: m.offers.clone(), cache: m.cache.clone() };
+        let record = Installed { id: m.id.clone(), version: m.version.clone(), file: target.clone(), system, files, kind: m.kind.clone(), command: command.clone(), name: m.name.clone(), requires: m.requires.clone(), offers: m.offers.clone(), registry: vec![], cache: m.cache.clone() };
         fs::write(p.base.join("installed.json"), serde_json::to_string_pretty(&record)?)?;
         if let Some(script) = &m.install.after_install {
             hook(m, app, php, script, "after install");
@@ -206,8 +209,29 @@ pub fn install(m: &Manifest, file: &Path, app: &Places, php: &Php, system: bool)
         }
     }
 
-    // Its own file types (Linux: shared-mime-info; Windows: not registered yet).
+    // Its own file types (Linux: shared-mime-info; Windows: the registry's classes, by extension).
     let mut mime_types = m.install.mime_types.clone();
+    #[cfg(windows)]
+    let mut registry = Vec::new();
+    #[cfg(windows)]
+    {
+        let _ = &mut mime_types;
+        let mut types = Vec::new();
+        for t in &m.install.types {
+            match t.glob.strip_prefix("*.").filter(|e| !e.is_empty() && !e.contains(['*', '?', '.', '\\', '/', ' ', '[', ']'])) {
+                Some(ext) => types.push(crate::platform::FileTypeReg { ext: format!(".{ext}"), mime: t.mime.clone(), label: if t.comment.is_empty() { m.name.clone() } else { t.comment.clone() } }),
+                None => eprintln!("Note: the file type {} ({}) isn't registered: Windows knows file types by extension (*.ext).", t.mime, t.glob),
+            }
+        }
+        if !types.is_empty() {
+            match crate::platform::register_file_types(&m.id, &target, icon_file.as_deref(), &types, system) {
+                Ok(made) => registry = made,
+                Err(e) => eprintln!("Note: its file types couldn't be registered: {e:#}"),
+            }
+        }
+    }
+    #[cfg(unix)]
+    let registry = Vec::new();
     #[cfg(unix)]
     if !m.install.types.is_empty() {
         let mut xml = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<mime-info xmlns=\"http://www.freedesktop.org/standards/shared-mime-info\">\n");
@@ -232,7 +256,6 @@ pub fn install(m: &Manifest, file: &Path, app: &Places, php: &Php, system: bool)
     // The menu entry.
     #[cfg(windows)]
     {
-        let _ = &mut mime_types;
         let lnk = p.applications.join(format!("{}.lnk", m.name.replace(['\\', '/', ':', '*', '?', '"', '<', '>', '|', '\n', '\r'], "-").trim()));
         crate::platform::shortcut(&lnk, &target, "", icon_file.as_deref(), &m.description)?;
         files.push(lnk);
@@ -267,7 +290,7 @@ pub fn install(m: &Manifest, file: &Path, app: &Places, php: &Php, system: bool)
     }
 
     refresh(&p);
-    let record = Installed { id: m.id.clone(), version: m.version.clone(), file: target.clone(), system, files, kind: m.kind.clone(), command: command.clone(), name: m.name.clone(), requires: m.requires.clone(), offers: m.offers.clone(), cache: m.cache.clone() };
+    let record = Installed { id: m.id.clone(), version: m.version.clone(), file: target.clone(), system, files, kind: m.kind.clone(), command: command.clone(), name: m.name.clone(), requires: m.requires.clone(), offers: m.offers.clone(), registry, cache: m.cache.clone() };
     fs::write(p.base.join("installed.json"), serde_json::to_string_pretty(&record)?)?;
     // Start at login, unless the person already chose (a system install leaves it to each person: app.autostart).
     if m.background.autostart && !system && !crate::autostart::decided(m) {
@@ -351,6 +374,8 @@ pub fn uninstall(m: &Manifest, app: &Places, php: Option<&Php>, purge: bool) -> 
     for f in &rec.files {
         let _ = crate::platform::remove_file(f);
     }
+    #[cfg(windows)]
+    crate::platform::unregister_file_types(&rec.registry, rec.system);
     if !rec.system {
         crate::autostart::remove(m);
     }

@@ -676,10 +676,15 @@ an app); run from a command prompt it writes to that prompt. `runtime pack C:\ph
 (php.exe, the DLLs beside it, the `php_*.dll` extensions its ini loads); `build` makes `dist\<command>.exe`;
 `--phpxe-install` puts the app in `%LOCALAPPDATA%\phpxe-desktop\apps\<id>`, a `<command>.cmd` in
 `%LOCALAPPDATA%\phpxe-desktop\bin` and a Start Menu entry; `setup` installs the tool the same way and puts that `bin`
-folder on your PATH. Apps and PHP talk over a loopback TCP port with a key in `%LOCALAPPDATA%\phpxe-desktop\run`
-instead of a Unix socket. Not there yet: file types, a Windows installer, Windows PHP runtimes to download, release
-files. CI builds both launchers on Windows and runs them end to end (`tests/e2e-windows.ps1`: console apps, and a
-window app started, checked and stopped).
+folder on your PATH. An app's own file types (`install.types`) are registered by extension with your file classes
+(`HKCU\Software\Classes`): each gets a type `<id>.<ext>` named after its comment, with the app's icon and "open" =
+the app with the file (`openUrl` gets it as `{path}`); the extension is offered under "Open with" and becomes the
+type's default when no program has it yet (your own choice in Explorer always wins); a glob that isn't `*.ext` can't
+be registered on Windows and is noted; `mimeTypes` (other programs' types) aren't used there. Uninstalling takes
+exactly those entries back. Apps and PHP talk over a loopback TCP port with a key in
+`%LOCALAPPDATA%\phpxe-desktop\run` instead of a Unix socket. Not there yet: a Windows installer, Windows PHP runtimes
+to download, release files. CI builds both launchers on Windows and runs them end to end (`tests/e2e-windows.ps1`:
+console apps, and a window app started, checked, stopped, installed with a file type and uninstalled).
 
 ## Layout
 

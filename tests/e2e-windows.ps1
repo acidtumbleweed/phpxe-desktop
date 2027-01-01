@@ -2,7 +2,8 @@
 End-to-end check of the launcher on Windows (CI runs it on windows-latest with the PHP it downloads): the tool's own
 commands, a runtime packed from a php.exe, a console app made, built, run, installed (installed.json, the .cmd
 command), stopped and uninstalled, and the tool's own setup. With -Gui (the window launcher, built with the gui
-feature): a window app is built and started, its window and page checked, and it's stopped through the control channel.
+feature): a window app is built and started, its window and page checked, it's stopped through the control channel,
+then installed (its file type's registry entries checked) and uninstalled.
 
     tests\e2e-windows.ps1 -Launcher launcher\target\release\phpxe-desktop.exe -Php C:\php\php.exe [-Gui launcher\target\gui\release\phpxe-desktop.exe]
 #>
@@ -76,7 +77,7 @@ $out = Run $exe @('--phpxe-help')
 Check 'the launcher options of a console app' ($out -match 'phpxe') $out
 # endregion
 
-# region A window app (the GUI launcher): build, start, the window, the page, stop
+# region A window app (the GUI launcher): build, start, the window, the page, stop, install with a file type
 if ($Gui) {
     $Gui = (Resolve-Path $Gui).Path
     $out = Run $Gui @('version')
@@ -86,7 +87,7 @@ if ($Gui) {
 
     $sapp = Join-Path $work 'smoke'
     New-Item -ItemType Directory -Force -Path (Join-Path $sapp 'public') | Out-Null
-    $manifest = '{ "id": "com.example.smoke", "name": "Smoke", "version": "0.1.0", "docroot": "public", "entry": "public/index.php", "window": { "width": 640, "height": 400 }, "build": { "mode": "bundled" } }'
+    $manifest = '{ "id": "com.example.smoke", "name": "Smoke", "version": "0.1.0", "docroot": "public", "entry": "public/index.php", "window": { "width": 640, "height": 400 }, "build": { "mode": "bundled" }, "install": { "types": [{ "mime": "application/x-smoke", "glob": "*.smoke", "comment": "Smoke file" }], "openUrl": "/open?file={path}" } }'
     Set-Content -Path (Join-Path $sapp 'phpxe-desktop.json') -Value $manifest -Encoding ascii
     $page = '<!doctype html><html><head><title>Smoke OK</title></head><body><h1>Smoke</h1><p><?= PHP_VERSION ?></p></body></html>'
     Set-Content -Path (Join-Path $sapp 'public\index.php') -Value $page -Encoding ascii
@@ -113,6 +114,26 @@ if ($Gui) {
     Check 'stop asks it to quit' ($out -match 'stopped \(1 asked') $out
     $ended = $p.WaitForExit(15000)
     Check 'the window app ends on app.quit' ($ended -and ($p.ExitCode -eq 0)) "ended=$ended code=$($p.ExitCode)"
+
+    # Installing a window app registers its file types with this user's classes; uninstalling takes them back.
+    $out = Run $sexe.FullName @('--install')
+    $sbase = Join-Path $env:LOCALAPPDATA 'phpxe-desktop\apps\com.example.smoke'
+    Check '--install installs the window app' (($code -eq 0) -and (Test-Path (Join-Path $sbase 'installed.json')) -and (Test-Path (Join-Path $sbase 'smoke.exe'))) $out
+    $rec = Get-Content (Join-Path $sbase 'installed.json') -Raw | ConvertFrom-Json
+    Check 'installed.json records the registry entries' (@($rec.registry).Count -eq 2) ($rec.registry | Out-String)
+    $ext = Get-ItemProperty 'HKCU:\Software\Classes\.smoke' -ErrorAction SilentlyContinue
+    Check 'the extension points at the app' ($ext.'(default)' -eq 'com.example.smoke.smoke') ($ext | Out-String)
+    Check 'the extension carries the content type' ($ext.'Content Type' -eq 'application/x-smoke') ($ext | Out-String)
+    $openWith = Get-ItemProperty 'HKCU:\Software\Classes\.smoke\OpenWithProgids' -ErrorAction SilentlyContinue
+    Check 'the app is offered under Open with' ($null -ne $openWith.PSObject.Properties['com.example.smoke.smoke']) ($openWith | Out-String)
+    $class = Get-ItemProperty 'HKCU:\Software\Classes\com.example.smoke.smoke' -ErrorAction SilentlyContinue
+    Check 'the file type has its name' ($class.'(default)' -eq 'Smoke file') ($class | Out-String)
+    $open = Get-ItemProperty 'HKCU:\Software\Classes\com.example.smoke.smoke\shell\open\command' -ErrorAction SilentlyContinue
+    Check 'the file type opens with the installed app' ($open.'(default)' -eq ('"' + (Join-Path $sbase 'smoke.exe') + '" "%1"')) ($open | Out-String)
+    $out = Run $sexe.FullName @('--uninstall')
+    Check '--uninstall removes the window app' (($code -eq 0) -and -not (Test-Path (Join-Path $sbase 'installed.json'))) $out
+    Check '--uninstall takes the extension back' (-not (Test-Path 'HKCU:\Software\Classes\.smoke')) ((Get-ItemProperty 'HKCU:\Software\Classes\.smoke' -ErrorAction SilentlyContinue) | Out-String)
+    Check '--uninstall removes the file type' (-not (Test-Path 'HKCU:\Software\Classes\com.example.smoke.smoke')) ''
 }
 # endregion
 

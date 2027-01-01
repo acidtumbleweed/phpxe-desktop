@@ -26,16 +26,20 @@ manifest key.
   client writes the key line first (`admit`, 5 s), anything else is dropped; `php/src/Desktop.php` does the same.
   **Windows layout**: apps in `%LOCALAPPDATA%\phpxe-desktop\apps\<id>` (`<command>.exe`, `<id>.ico`), commands as
   `bin\<command>.cmd` shims (the tool itself `bin\phpxe-desktop.exe`, the folder put on the user PATH), a Start Menu
-  `.lnk`, autostart = the Run key + `autostart\<id>.txt`; `--system` = `Program Files\phpxe-desktop`. No file types
-  yet. Runtimes: `bin\php.exe` + the DLLs beside it, `ext\php_<name>.dll`; target `x86_64-windows`
+  `.lnk`, autostart = the Run key + `autostart\<id>.txt`; `--system` = `Program Files\phpxe-desktop`. File types =
+  `register_file_types`/`unregister_file_types` (Software\Classes under HKCU, HKLM for `--system`, through the
+  registry API: `<id>.<ext>` program ids with label/DefaultIcon/shell\open\command `"<exe>" "%1"`, the extension's
+  default only when free + OpenWithProgids always, `SHChangeNotify`); what was made is in installed.json `registry`
+  (`class:<progid>`, `ext:<.ext>|<progid>|new|default|openwith`) so uninstall takes back exactly that. Runtimes: `bin\php.exe` + the DLLs beside it, `ext\php_<name>.dll`; target `x86_64-windows`
   (`pack::target`, `fetch::target`). **Checks**: `cargo check --target x86_64-pc-windows-gnu` (the window launcher)
   and `--no-default-features` (the console one) must both pass (gcc-mingw-w64 links the console one; the window one
   only type-checks here: webview2-com-sys links WebView2's static loader on MSVC alone, so Windows GUI binaries are
   built on windows-latest), and CI's `windows` job builds both (MSVC; the window launcher into `target/gui`), runs
   both sets of unit tests and `tests/e2e-windows.ps1` (a static PHP from dl.static-php.dev: runtime pack, a console
   app built, run, installed, stopped, uninstalled, `setup`; with `-Gui`: a window app built, started, its window
-  title = the page's `<title>`, its `.control` file, stopped through `stop`, exit 0). Wine doesn't run in the dev
-  container; the Windows files are only exercised in CI.
+  title = the page's `<title>`, its `.control` file, stopped through `stop`, exit 0, then `--install` with a file type
+  (the registry entries checked) and `--uninstall`). Wine doesn't run in the dev container; the Windows files are only
+  exercised in CI.
 
 - **One binary, two roles**: `main.rs` looks for a payload at the end of its own file (`payload::find`: trailer
   `[zip len u64 LE][sha256][PHPXEAP1]`): with one it's that app (`launch::app_main`), without it's the CLI (`cli.rs`).
