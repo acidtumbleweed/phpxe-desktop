@@ -21,6 +21,9 @@ pub struct BuildOptions {
     pub skip_before: bool,
     /// none | strip | pack (else the manifest's build.protect, else none).
     pub protect: Option<String>,
+    /// The system the app is for (`fetch::TARGETS`; none = this one): another system's build takes its launcher from
+    /// phpxe-desktop's release of this version and a runtime made for it.
+    pub target: Option<String>,
 }
 
 pub struct Built {
@@ -30,6 +33,8 @@ pub struct Built {
     pub runtime: Option<RuntimeInfo>,
     pub mode: String,
     pub protect: String,
+    /// The system it runs on ("x86_64-linux", "x86_64-windows").
+    pub target: String,
 }
 
 pub fn build(dir: &Path, opts: &BuildOptions) -> Result<Built> {
@@ -44,7 +49,14 @@ pub fn build(dir: &Path, opts: &BuildOptions) -> Result<Built> {
     if mode == "script" && !m.is_console() {
         bail!("--mode script is for console apps (\"kind\": \"console\")");
     }
-    if !m.is_console() && !cfg!(feature = "gui") {
+    let here = crate::fetch::target();
+    let target = opts.target.clone().unwrap_or_else(|| here.clone());
+    if !crate::fetch::TARGETS.contains(&target.as_str()) {
+        bail!("--target is one of {} (not \"{target}\")", crate::fetch::TARGETS.join(", "));
+    }
+    // Another system's build: its launcher is a release file, so the console launcher can make window apps for it.
+    let cross = target != here;
+    if !m.is_console() && !cfg!(feature = "gui") && !cross {
         bail!("{} is a window app: build it with the full phpxe-desktop (this is the console launcher)", m.name);
     }
     let protect = opts.protect.clone().or(m.build.protect.clone()).unwrap_or_else(|| "none".into());
@@ -67,7 +79,7 @@ pub fn build(dir: &Path, opts: &BuildOptions) -> Result<Built> {
     // The PHP to bundle, checked against what the app needs before anything is written.
     let rt = if mode == "bundled" {
         let source = opts.runtime.clone().or(m.build.runtime.clone().map(|r| resolve(dir, &r)));
-        let (rt_dir, _tmp) = runtime_folder(source.as_deref(), &m)?;
+        let (rt_dir, _tmp) = runtime_folder(source.as_deref(), &m, &target)?;
         let php = runtime::bundled(&rt_dir)?;
         let problems = php.problems(&m.php);
         if !problems.is_empty() {
@@ -79,22 +91,27 @@ pub fn build(dir: &Path, opts: &BuildOptions) -> Result<Built> {
         None
     };
     // Fetched: the runtime the app is built with (the newest in the runtimes index that fits, or --runtime <name>),
-    // downloaded now (checked, and used to protect the code) and pinned in fetch.json, not carried.
-    let pin = if mode == "fetched" {
-        let entry = crate::fetch::choose(&crate::fetch::index()?, &m.php, opts.runtime.as_deref().or(m.build.runtime.as_deref()))?;
-        let rt_dir = crate::fetch::download(&entry)?;
-        let problems = runtime::bundled(&rt_dir)?.problems(&m.php);
-        if !problems.is_empty() {
-            bail!("the runtime {} doesn't fit: {}", entry.name, problems.join("; "));
+    // downloaded now (checked, and used to protect the code) and pinned in fetch.json, not carried. For another
+    // system it's only pinned: the index says what it holds, and it couldn't run here.
+    let pin: Option<(crate::fetch::Entry, Option<PathBuf>)> = if mode == "fetched" {
+        let entry = crate::fetch::choose(&crate::fetch::index()?, &m.php, opts.runtime.as_deref().or(m.build.runtime.as_deref()), &target)?;
+        if cross {
+            Some((entry, None))
+        } else {
+            let rt_dir = crate::fetch::download(&entry)?;
+            let problems = runtime::bundled(&rt_dir)?.problems(&m.php);
+            if !problems.is_empty() {
+                bail!("the runtime {} doesn't fit: {}", entry.name, problems.join("; "));
+            }
+            Some((entry, Some(rt_dir)))
         }
-        Some((entry, rt_dir))
     } else {
         None
     };
 
     let out = match &opts.out {
         Some(o) => o.clone(),
-        None => dir.join("dist").join(if cfg!(windows) && opts.mode.as_deref() != Some("script") && m.build.mode != "script" { crate::platform::exe_name(&m.command()) } else { m.command() }),
+        None => dir.join("dist").join(if target.ends_with("-windows") && mode != "script" { format!("{}.exe", m.command()) } else { m.command() }),
     };
     if let Some(d) = out.parent() {
         fs::create_dir_all(d)?;
@@ -113,8 +130,10 @@ pub fn build(dir: &Path, opts: &BuildOptions) -> Result<Built> {
     let (src_dir, files) = if protect == "none" {
         (dir.to_path_buf(), files)
     } else {
+        // The PHP that strips or packs the code: the one going in (it runs here), else this computer's.
         let php = match (&rt, &pin) {
-            (Some((rt_dir, _, _)), _) | (None, Some((_, rt_dir))) => runtime::bundled(rt_dir)?,
+            (Some((rt_dir, _, _)), _) if !cross => runtime::bundled(rt_dir)?,
+            (None, Some((_, Some(rt_dir)))) => runtime::bundled(rt_dir)?,
             _ => runtime::system_for(&m.php).context("protecting the code needs PHP (with phar for pack)")?,
         };
         staged = TempDir::new("protect")?;
@@ -149,47 +168,69 @@ pub fn build(dir: &Path, opts: &BuildOptions) -> Result<Built> {
     }
     let launcher = if mode == "script" {
         SCRIPT_PHP.as_bytes().to_vec()
+    } else if cross {
+        release_launcher(m.is_console(), &target)?
     } else if m.is_console() && cfg!(feature = "gui") {
         console_launcher()?
     } else {
         payload::launcher_bytes(&std::env::current_exe()?)?
     };
     payload::write(&out, &launcher, zip_bytes.get_ref())?;
-    Ok(Built { size: fs::metadata(&out)?.len(), file: out, files: count, runtime: rt.map(|(_, i, _)| i).or_else(|| pin.map(|(e, _)| RuntimeInfo { version: e.php, extensions: e.extensions, kind: e.kind, target: e.target })), mode, protect })
+    Ok(Built { size: fs::metadata(&out)?.len(), file: out, files: count, runtime: rt.map(|(_, i, _)| i).or_else(|| pin.map(|(e, _)| RuntimeInfo { version: e.php, extensions: e.extensions, kind: e.kind, target: e.target })), mode, protect, target })
 }
 
 /// The front of a script build (build.mode "script"): PHP that unpacks and runs the zip after it.
 const SCRIPT_PHP: &str = include_str!("../assets/script.php");
 
-/// The asset name of the console launcher in a phpxe-desktop release.
-pub fn console_asset() -> String {
-    crate::platform::release_asset(true)
+/// The release file of a launcher for a system: phpxe-desktop-linux-x86_64, phpxe-desktop-console-windows-x86_64.exe
+/// (`platform::release_asset` = this system's).
+pub fn asset_for(console: bool, target: &str) -> String {
+    let (arch, os) = target.rsplit_once('-').unwrap_or((target, ""));
+    format!("phpxe-desktop{}-{os}-{arch}{}", if console { "-console" } else { "" }, if os == "windows" { ".exe" } else { "" })
+}
+
+/// A launcher of this same version from phpxe-desktop's release, for a system: the file of that name in
+/// $PHPXE_LAUNCHERS when that folder has it, else downloaded once (checked against its .sha256) into
+/// ~/.cache/phpxe-desktop/launchers/<asset>-<version>.
+fn release_launcher_file(console: bool, target: &str) -> Result<PathBuf> {
+    let version = env!("CARGO_PKG_VERSION");
+    let asset = asset_for(console, target);
+    if let Some(dir) = std::env::var_os("PHPXE_LAUNCHERS") {
+        let p = PathBuf::from(dir).join(&asset);
+        if p.is_file() {
+            return Ok(p);
+        }
+    }
+    let cache = dirs::cache_dir().unwrap_or_else(|| PathBuf::from("/tmp")).join("phpxe-desktop/launchers");
+    let path = cache.join(format!("{asset}-{version}"));
+    if !path.is_file() {
+        let tmp = TempDir::new("launcher")?;
+        eprintln!("Downloading {asset} (phpxe-desktop v{version}'s launcher for {target})");
+        let tag = format!("v{version}");
+        let file = crate::setup::download(Some(&tag), &asset, &tmp.0)
+            .with_context(|| format!("a build for {target} needs phpxe-desktop v{version}'s launcher {asset} (from its release, or a folder named in PHPXE_LAUNCHERS)"))?;
+        crate::setup::verify(Some(&tag), &file)?;
+        fs::create_dir_all(&cache)?;
+        let part = cache.join(format!(".{}.partial", std::process::id()));
+        fs::copy(&file, &part)?;
+        fs::rename(&part, &path)?;
+    }
+    Ok(path)
+}
+
+/// The launcher of an app built for another system (never run here: checked by its .sha256 alone).
+fn release_launcher(console: bool, target: &str) -> Result<Vec<u8>> {
+    payload::launcher_bytes(&release_launcher_file(console, target)?)
 }
 
 /// The launcher a console app gets (no GTK/WebKit: it runs where no desktop is installed): this program when it is
-/// one, else $PHPXE_CONSOLE_LAUNCHER, else the one of this same version from phpxe-desktop's release (downloaded once,
-/// checked against its .sha256, kept in ~/.cache/phpxe-desktop/launchers/). It must say it's this version.
+/// one, else $PHPXE_CONSOLE_LAUNCHER, else the one of this same version from phpxe-desktop's release
+/// (`release_launcher_file`). It must say it's this version.
 fn console_launcher() -> Result<Vec<u8>> {
     let version = env!("CARGO_PKG_VERSION");
     let path = match std::env::var_os("PHPXE_CONSOLE_LAUNCHER") {
         Some(p) => PathBuf::from(p),
-        None => {
-            let cache = dirs::cache_dir().unwrap_or_else(|| PathBuf::from("/tmp")).join("phpxe-desktop/launchers");
-            let path = cache.join(format!("{}-{version}", console_asset()));
-            if !path.is_file() {
-                let tmp = TempDir::new("console")?;
-                eprintln!("Downloading {} (phpxe-desktop v{version}'s console launcher)", console_asset());
-                let tag = format!("v{version}");
-                let file = crate::setup::download(Some(&tag), &console_asset(), &tmp.0)
-                    .context("console apps need phpxe-desktop's console launcher (or set PHPXE_CONSOLE_LAUNCHER to one)")?;
-                crate::setup::verify(Some(&tag), &file)?;
-                fs::create_dir_all(&cache)?;
-                let part = cache.join(format!(".{}.partial", std::process::id()));
-                fs::copy(&file, &part)?;
-                fs::rename(&part, &path)?;
-            }
-            path
-        }
+        None => release_launcher_file(true, &crate::fetch::target()).context("console apps need phpxe-desktop's console launcher (or set PHPXE_CONSOLE_LAUNCHER to one)")?,
     };
     let _ = crate::platform::make_executable(&path);
     let out = Command::new(&path).arg("version").output().with_context(|| format!("can't run the console launcher {}", path.display()))?;
@@ -408,21 +449,34 @@ pub fn stored() -> Vec<(String, PathBuf, RuntimeInfo)> {
 }
 
 /// A runtime folder from a source: a folder with runtime.json, a .tar.gz of one, a php binary (packed on the spot),
-/// a name in the store, or (none given) the newest runtime in the store that fits. The second value keeps a
-/// temporary folder alive.
-pub fn runtime_folder(source: Option<&str>, m: &Manifest) -> Result<(PathBuf, Option<TempDir>)> {
+/// a name in the store, or (none given) the newest runtime in the store that fits. It must be made for `target`
+/// (`fetch::TARGETS`: this machine, or the system the app is built for). The second value keeps a temporary folder
+/// alive.
+pub fn runtime_folder(source: Option<&str>, m: &Manifest, target: &str) -> Result<(PathBuf, Option<TempDir>)> {
+    let here = target == crate::fetch::target();
+    let for_target = |dir: &Path| -> Result<()> {
+        let info: RuntimeInfo = serde_json::from_str(&fs::read_to_string(dir.join("runtime.json"))?).context("runtime.json can't be read")?;
+        if !crate::fetch::target_fits(&info.target, target) {
+            bail!("the runtime {} is for {}, the build is for {target}", dir.display(), if info.target.is_empty() { "this computer" } else { &info.target });
+        }
+        Ok(())
+    };
     let Some(src) = source else {
         let all = stored();
         for (_, dir, info) in &all {
-            let fits = crate::version::satisfies(&info.version, &m.php.version)
+            let fits = crate::fetch::target_fits(&info.target, target)
+                && crate::version::satisfies(&info.version, &m.php.version)
                 && m.php.extensions.iter().all(|e| info.extensions.contains(&e.to_lowercase()));
             if fits {
                 return Ok((dir.clone(), None));
             }
         }
+        let fit = if all.is_empty() { String::new() } else { format!(" that fits ({} {})", if m.php.version.is_empty() { "any PHP" } else { &m.php.version }, m.php.extensions.join(" ")) };
+        if !here {
+            bail!("There's no PHP for {target} to bundle{fit}. Get a static one from the runtimes index:\n  phpxe-desktop runtime fetch --target {target}");
+        }
         bail!(
-            "There's no PHP to bundle{}. Make one from this computer's PHP:\n  phpxe-desktop runtime pack /usr/bin/php\nor import a static one:\n  phpxe-desktop runtime import php-8.3-static-linux-x86_64.tar.gz\n(or build with --mode system)",
-            if all.is_empty() { String::new() } else { format!(" that fits ({} {})", if m.php.version.is_empty() { "any PHP" } else { &m.php.version }, m.php.extensions.join(" ")) }
+            "There's no PHP to bundle{fit}. Make one from this computer's PHP:\n  phpxe-desktop runtime pack /usr/bin/php\nor import a static one:\n  phpxe-desktop runtime import php-8.3-static-linux-x86_64.tar.gz\n(or build with --mode system)"
         );
     };
     let src = expand_home(src);
@@ -431,20 +485,26 @@ pub fn runtime_folder(source: Option<&str>, m: &Manifest) -> Result<(PathBuf, Op
         if !path.join("runtime.json").exists() {
             bail!("{} isn't a runtime folder (no runtime.json)", path.display());
         }
+        for_target(path)?;
         return Ok((path.to_path_buf(), None));
     }
     if src.ends_with(".tar.gz") || src.ends_with(".tgz") {
         let tmp = TempDir::new("runtime")?;
         untar(path, &tmp.0)?;
         let dir = runtime_root(&tmp.0)?;
+        for_target(&dir)?;
         return Ok((dir, Some(tmp)));
     }
     if path.is_file() {
+        if !here {
+            bail!("{} is a PHP of this computer: a build for {target} takes a runtime made for it (phpxe-desktop runtime fetch --target {target})", path.display());
+        }
         let tmp = TempDir::new("runtime")?;
         crate::pack::pack(path, &tmp.0)?;
         return Ok((tmp.0.clone(), Some(tmp)));
     }
     if let Some((_, dir, _)) = stored().into_iter().find(|(n, _, _)| *n == src) {
+        for_target(&dir)?;
         return Ok((dir, None));
     }
     bail!("there's no runtime \"{src}\" (a folder, a .tar.gz, a php binary or a name from `phpxe-desktop runtime list`)")
@@ -500,6 +560,14 @@ impl Drop for TempDir {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn release_assets_follow_the_target() {
+        assert_eq!(asset_for(false, "x86_64-windows"), "phpxe-desktop-windows-x86_64.exe");
+        assert_eq!(asset_for(true, "aarch64-linux"), "phpxe-desktop-console-linux-aarch64");
+        assert_eq!(asset_for(true, &crate::fetch::target()), crate::platform::release_asset(true), "this system's = the platform's name");
+        assert_eq!(asset_for(false, &crate::fetch::target()), crate::platform::release_asset(false));
+    }
 
     #[test]
     fn excludes() {

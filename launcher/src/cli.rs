@@ -31,13 +31,16 @@ Making an app
                               Run it while you work on it: reloads when files change,
                               F12 opens the inspector; a console app runs in this terminal
   phpxe-desktop build [folder] [--mode bundled|fetched|system|script] [--runtime <php>] [-o <file>]
-                    [--protect none|strip|pack] [--sign [<key file>|env]]
+                    [--protect none|strip|pack] [--sign [<key file>|env]] [--target <system>]
                               The whole app as one executable file (dist/<name>); fetched = no
                               PHP inside: the newest on the computer that fits, else the runtime
                               it's built with (from the runtimes index), downloaded once; script = a
                               console app as one PHP file run by the computer's php; --protect
                               strips the PHP or packs it into a phar, --sign writes <file>.sig
-                              (no key given: env PHPXE_SIGNING_KEY, else your key file)
+                              (no key given: env PHPXE_SIGNING_KEY, else your key file); --target
+                              x86_64-linux|aarch64-linux|x86_64-windows builds for another system
+                              (its launcher from this version's release, a runtime made for it:
+                              runtime fetch --target)
   phpxe-desktop inspect <file>  What a built file holds
 
 Signing (so people can check a download is yours and unchanged)
@@ -63,7 +66,9 @@ PHP
                                        A PHP to bundle, made from an installed one
   phpxe-desktop runtime import <file.tar.gz|folder> [--name n]
                                        A PHP to bundle, e.g. a static build
-  phpxe-desktop runtime fetch [8.4|<name>]  Download a static PHP from the runtimes index
+  phpxe-desktop runtime fetch [8.4|<name>] [--target <system>]
+                              Download a static PHP from the runtimes index (for another
+                              system: stored for builds with --target, never run here)
   phpxe-desktop runtime info <name>    php -i of a runtime, run as apps run it
 
   phpxe-desktop doctor [folder]  Is everything in place?
@@ -350,7 +355,7 @@ fn run(args: &[&str]) -> Result<()> {
     let m = Manifest::load(&dir)?;
     let php = match opts.get("runtime") {
         Some(r) => {
-            let (rt, tmp) = package::runtime_folder(Some(r), &m)?;
+            let (rt, tmp) = package::runtime_folder(Some(r), &m, &crate::fetch::target())?;
             std::mem::forget(tmp);
             runtime::bundled(&rt)?
         }
@@ -465,9 +470,11 @@ fn build(args: &[&str]) -> Result<()> {
             out: opts.get("o").or(opts.get("out")).map(PathBuf::from),
             skip_before: opts.contains_key("skip-before"),
             protect: opts.get("protect").cloned(),
+            target: opts.get("target").cloned(),
         },
     )?;
     let php = match &built.runtime {
+        Some(r) if built.mode == "fetched" => format!("pinned to PHP {} ({}), not inside", r.version, r.kind),
         Some(r) => format!("PHP {} ({}) inside", r.version, r.kind),
         None => "uses this computer's PHP (phpxe-desktop runtime list)".into(),
     };
@@ -482,15 +489,26 @@ fn build(args: &[&str]) -> Result<()> {
     let m = Manifest::load(&dir)?;
     let install = if m.is_console() { "--phpxe-install" } else { "--install" };
     let php = if built.mode == "script" { "runs with this computer's php".to_string() } else { php };
-    println!(
-        "Built {} ({:.1} MB, {} files, {}).\n\nRun it:      {}\nInstall it:  {} {install}",
-        built.file.display(),
-        built.size as f64 / 1_048_576.0,
-        built.files,
-        php,
-        built.file.display(),
-        built.file.display()
-    );
+    if built.target != crate::fetch::target() {
+        println!(
+            "Built {} for {} ({:.1} MB, {} files, {}).\n\nIt runs on that system: copy it there, run it, and install it with {install}.",
+            built.file.display(),
+            built.target,
+            built.size as f64 / 1_048_576.0,
+            built.files,
+            php
+        );
+    } else {
+        println!(
+            "Built {} ({:.1} MB, {} files, {}).\n\nRun it:      {}\nInstall it:  {} {install}",
+            built.file.display(),
+            built.size as f64 / 1_048_576.0,
+            built.files,
+            php,
+            built.file.display(),
+            built.file.display()
+        );
+    }
     if built.mode == "fetched" {
         println!("\nIt carries no PHP: it uses the newest on the computer that fits, else downloads PHP {} once.", built.runtime.as_ref().map(|r| r.version.as_str()).unwrap_or("?"));
     } else if built.mode != "bundled" {
@@ -713,23 +731,30 @@ fn runtime_cmd(args: &[&str]) -> Result<()> {
             );
         }
         ["fetch", rest @ ..] => {
-            // From the runtimes index (phpxe-runtimes): a name there, or the newest of a minor ("8.4"), or the newest.
+            // From the runtimes index (phpxe-runtimes): a name there, or the newest of a minor ("8.4"), or the newest;
+            // for this machine, or --target <system> (to build apps for it: such a runtime is stored, never run here).
             let want = rest.first().copied();
+            let target = opts.get("target").cloned().unwrap_or_else(crate::fetch::target);
+            if !crate::fetch::TARGETS.contains(&target.as_str()) {
+                bail!("--target is one of {} (not \"{target}\")", crate::fetch::TARGETS.join(", "));
+            }
             match crate::fetch::index() {
                 Ok(all) => {
-                    let here = crate::fetch::target();
                     let entry = all
                         .iter()
-                        .filter(|e| crate::fetch::runs_here(&e.target) && want.is_none_or(|w| e.name == w || e.php == w || e.php.starts_with(&format!("{w}."))))
+                        .filter(|e| crate::fetch::target_fits(&e.target, &target) && want.is_none_or(|w| e.name == w || e.php == w || e.php.starts_with(&format!("{w}."))))
                         .max_by(|a, b| version::compare(&a.php, &b.php).then(a.build.cmp(&b.build)))
                         .cloned()
-                        .with_context(|| format!("the runtimes index has no PHP {} for {here}", want.unwrap_or("")))?;
+                        .with_context(|| format!("the runtimes index has no PHP {} for {target}", want.unwrap_or("")))?;
                     eprintln!("Downloading {} ({:.0} MB)", entry.name, entry.size as f64 / 1_048_576.0);
                     let dir = crate::fetch::download(&entry)?;
                     let name = opts.get("name").cloned().unwrap_or_else(|| entry.name.clone());
                     return runtime_cmd(&["import", dir.to_str().unwrap(), "--name", &name]);
                 }
                 Err(e) => eprintln!("The runtimes index can't be read ({e:#}): using the \"{RUNTIMES_TAG}\" release"),
+            }
+            if target != crate::fetch::target() {
+                bail!("that release has no runtimes for {target}");
             }
             let minor = want.unwrap_or(DEFAULT_STATIC);
             let file = format!("php-{minor}-static-linux-{}.tar.gz", std::env::consts::ARCH);
@@ -750,19 +775,23 @@ fn runtime_cmd(args: &[&str]) -> Result<()> {
                 package::runtime_root(&tmp.0)?
             };
             let php = runtime::bundled(&root)?;
-            let out = php.command().arg("-r").arg("echo PHP_VERSION;").output()?;
-            if !out.status.success() {
-                bail!("that PHP doesn't run here: {}", String::from_utf8_lossy(&out.stderr).trim());
-            }
             let info: runtime::RuntimeInfo = serde_json::from_str(&fs::read_to_string(root.join("runtime.json"))?)?;
+            // One made for this machine must run; another system's is only stored, for builds with --target.
+            let foreign = !crate::fetch::runs_here(&info.target);
+            if !foreign {
+                let out = php.command().arg("-r").arg("echo PHP_VERSION;").output()?;
+                if !out.status.success() {
+                    bail!("that PHP doesn't run here: {}", String::from_utf8_lossy(&out.stderr).trim());
+                }
+            }
             let name = opts.get("name").cloned().unwrap_or_else(|| format!("php-{}-{}", info.version, if info.kind.is_empty() { "imported" } else { &info.kind }));
             let to = package::store().join(&name);
             let _ = fs::remove_dir_all(&to);
             fs::create_dir_all(package::store())?;
             copy_dir(&root, &to)?;
-            println!("Imported PHP {} as \"{name}\" in {}.", info.version, to.display());
+            println!("Imported PHP {} as \"{name}\" in {}{}.", info.version, to.display(), if foreign { format!(" (for {}: builds with --target {} bundle it)", info.target, info.target) } else { String::new() });
         }
-        _ => bail!("phpxe-desktop runtime list | add <php> | default <name> | remove <name> | info <name> | detect | pack [php] | import <file> | fetch [8.3]"),
+        _ => bail!("phpxe-desktop runtime list | add <php> | default <name> | remove <name> | info <name> | detect | pack [php] | import <file> | fetch [8.3] [--target <system>]"),
     }
     Ok(())
 }
@@ -795,7 +824,7 @@ fn list_runtimes() -> Result<()> {
         println!("  none yet: phpxe-desktop runtime pack | import <file>");
     }
     for (name, dir, info) in stored {
-        println!("  {name:<24} PHP {:<8} {:<7} {:.1} MB  [{}]", info.version, info.kind, dir_size(&dir) as f64 / 1_048_576.0, info.extensions.join(" "));
+        println!("  {name:<24} PHP {:<8} {:<7} {:<18} {:.1} MB  [{}]", info.version, info.kind, if info.target.is_empty() { "this computer" } else { &info.target }, dir_size(&dir) as f64 / 1_048_576.0, info.extensions.join(" "));
     }
     Ok(())
 }
@@ -970,7 +999,7 @@ fn doctor(args: &[&str]) -> Result<()> {
                     Err(e) => println!("{}no PHP here runs it: {e}", ok(false)),
                 }
                 if m.build.mode == "bundled" {
-                    match package::runtime_folder(None, &m) {
+                    match package::runtime_folder(None, &m, &crate::fetch::target()) {
                         Ok((d, _)) => println!("{}builds bundle {}", ok(true), d.display()),
                         Err(_) => println!("{}nothing to bundle yet (phpxe-desktop runtime pack)", ok(false)),
                     }

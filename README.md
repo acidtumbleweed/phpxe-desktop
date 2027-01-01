@@ -199,7 +199,7 @@ An app is a folder with a `phpxe-desktop.json`:
 
 ```bash
 phpxe-desktop build [folder] [--mode bundled|fetched|system] [--runtime <php>] [-o <file>] [--skip-before]
-                     [--protect none|strip|pack] [--sign [<key file>|env]]
+                     [--protect none|strip|pack] [--sign [<key file>|env]] [--target <system>]
 phpxe-desktop inspect dist/notes
 ```
 
@@ -256,6 +256,24 @@ dist/notes --prefetch                                       # get its PHP ready 
 The build downloads the pinned runtime too (to check it and to protect the code with it). `PHPXE_RUNTIMES_INDEX` points
 at another index (a URL or a file). Uninstalling never downloads. `inspect` shows the pin; `info --json` shows `mode:
 fetched` with the PHP it would use now.
+
+### For another system: `--target`
+
+A build is for the computer it runs on unless `--target` names another system: `x86_64-linux`, `aarch64-linux` or
+`x86_64-windows` (what phpxe-desktop's releases and the runtimes index cover). Such a build takes its launcher from
+**phpxe-desktop's release of this same version** (the file for that system, downloaded once and checked against its
+`.sha256`, kept in `~/.cache/phpxe-desktop/launchers/`; a folder named in `PHPXE_LAUNCHERS` holding a file of the
+release's name is used first) and a **runtime made for that system**: bundled = one in `runtime list` for it
+(`runtime fetch 8.4 --target x86_64-windows` stores a static one without running it; a runtime of this computer is
+refused), fetched = pinned from the index without downloading it. The file is named for that system
+(`dist/notes.exe` for Windows), and the code is stripped or packed with this computer's PHP. It can't be run or
+installed here: copy it to such a computer.
+
+```bash
+phpxe-desktop runtime fetch 8.4 --target x86_64-windows
+phpxe-desktop build --target x86_64-windows                 # dist/notes.exe, PHP for Windows inside
+phpxe-desktop build --mode fetched --target aarch64-linux   # pinned to the index's newest arm64 runtime
+```
 
 ### System: this computer's PHP
 
@@ -682,9 +700,12 @@ the app with the file (`openUrl` gets it as `{path}`); the extension is offered 
 type's default when no program has it yet (your own choice in Explorer always wins); a glob that isn't `*.ext` can't
 be registered on Windows and is noted; `mimeTypes` (other programs' types) aren't used there. Uninstalling takes
 exactly those entries back. Apps and PHP talk over a loopback TCP port with a key in
-`%LOCALAPPDATA%\phpxe-desktop\run` instead of a Unix socket. Not there yet: a Windows installer, Windows PHP runtimes
-to download, release files. CI builds both launchers on Windows and runs them end to end (`tests/e2e-windows.ps1`:
-console apps, and a window app started, checked, stopped, installed with a file type and uninstalled).
+`%LOCALAPPDATA%\phpxe-desktop\run` instead of a Unix socket. Releases carry `phpxe-desktop-windows-x86_64.exe` and
+`phpxe-desktop-console-windows-x86_64.exe` (with `.sha256` files), the runtimes index lists static PHPs for
+`x86_64-windows` (no pcntl or posix there), and `build --target x86_64-windows` makes a Windows app from Linux (and
+the other way round). Not there yet: a one-command Windows installer. CI builds both launchers on Windows and runs them
+end to end (`tests/e2e-windows.ps1`: console apps, and a window app started, checked, stopped, installed with a file
+type and uninstalled).
 
 ## Layout
 

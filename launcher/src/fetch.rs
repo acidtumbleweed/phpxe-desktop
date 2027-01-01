@@ -51,10 +51,25 @@ pub fn target() -> String {
     format!("{}-{}", std::env::consts::ARCH, crate::platform::OS)
 }
 
-/// Whether a runtime's target runs here: "x86_64-linux" also matches "x86_64-linux-gnu" (packed ones); none = here.
+/// The systems apps are built for (`build --target`): what phpxe-desktop's releases and the runtimes index cover.
+pub const TARGETS: &[&str] = &["x86_64-linux", "aarch64-linux", "x86_64-windows"];
+
+/// Whether a runtime made for `t` runs on `target`: "x86_64-linux" also covers "x86_64-linux-gnu" (packed ones); a
+/// runtime that names no target (older ones) is this machine's.
+pub fn target_fits(t: &str, target: &str) -> bool {
+    if t.is_empty() {
+        return target == target_here();
+    }
+    t == target || t.strip_prefix(target).is_some_and(|rest| rest.starts_with('-'))
+}
+
+fn target_here() -> String {
+    target()
+}
+
+/// Whether a runtime's target runs here.
 pub fn runs_here(t: &str) -> bool {
-    let here = target();
-    t.is_empty() || t == here || t.strip_prefix(&here).is_some_and(|rest| rest.starts_with('-'))
+    target_fits(t, &target())
 }
 
 fn index_url() -> String {
@@ -87,13 +102,13 @@ fn fits(info_version: &str, extensions: &[String], want: &PhpConfig) -> bool {
     version::satisfies(info_version, &want.version) && want.extensions.iter().all(|e| extensions.contains(&e.to_lowercase()))
 }
 
-/// The newest runtime of the index for this machine that fits (`name`: that one, which must fit).
-pub fn choose(entries: &[Entry], want: &PhpConfig, name: Option<&str>) -> Result<Entry> {
-    let here = target();
+/// The newest runtime of the index for `target` (this machine, or the one an app is built for) that fits (`name`:
+/// that one, which must fit).
+pub fn choose(entries: &[Entry], want: &PhpConfig, name: Option<&str>, target: &str) -> Result<Entry> {
     if let Some(n) = name {
         let e = entries.iter().find(|e| e.name == n).with_context(|| format!("the runtimes index has no \"{n}\""))?;
-        if !runs_here(&e.target) {
-            bail!("{n} is for {}, this computer is {here}", e.target);
+        if !target_fits(&e.target, target) {
+            bail!("{n} is for {}, the build is for {target}", e.target);
         }
         if !fits(&e.php, &e.extensions, want) {
             bail!("{n} doesn't fit the app (PHP {} {})", want.version, want.extensions.join(" "));
@@ -102,10 +117,10 @@ pub fn choose(entries: &[Entry], want: &PhpConfig, name: Option<&str>) -> Result
     }
     entries
         .iter()
-        .filter(|e| runs_here(&e.target) && fits(&e.php, &e.extensions, want))
+        .filter(|e| target_fits(&e.target, target) && fits(&e.php, &e.extensions, want))
         .max_by(|a, b| version::compare(&a.php, &b.php).then(a.build.cmp(&b.build)))
         .cloned()
-        .with_context(|| format!("no runtime in {} fits PHP {} with {} for {here}", index_url(), if want.version.is_empty() { "*" } else { &want.version }, want.extensions.join(" ")))
+        .with_context(|| format!("no runtime in {} fits PHP {} with {} for {target}", index_url(), if want.version.is_empty() { "*" } else { &want.version }, want.extensions.join(" ")))
 }
 
 /// The local collection: (where, info), shared runtimes first.
@@ -238,13 +253,16 @@ mod tests {
             e("d", "8.4.30", 1, &here, &[]),
         ];
         let want = |v: &str, x: &[&str]| PhpConfig { version: v.into(), extensions: x.iter().map(|s| s.to_string()).collect(), ..Default::default() };
-        assert_eq!(choose(&all, &want(">=8.2", &["sqlite3"]), None).unwrap().name, "b2", "newest version, then build; never another machine's");
-        assert_eq!(choose(&all, &want("<8.4", &["sqlite3"]), None).unwrap().name, "a");
-        assert_eq!(choose(&all, &want(">=8.2", &[]), None).unwrap().name, "d");
-        assert!(choose(&all, &want(">=9", &[]), None).is_err());
-        assert_eq!(choose(&all, &want(">=8.2", &["sqlite3"]), Some("a")).unwrap().name, "a", "a named one");
-        assert!(choose(&all, &want(">=8.4", &[]), Some("a")).is_err(), "a named one that doesn't fit");
-        assert!(choose(&all, &want("", &[]), Some("c")).is_err(), "another machine's");
+        assert_eq!(choose(&all, &want(">=8.2", &["sqlite3"]), None, &here).unwrap().name, "b2", "newest version, then build; never another machine's");
+        assert_eq!(choose(&all, &want("<8.4", &["sqlite3"]), None, &here).unwrap().name, "a");
+        assert_eq!(choose(&all, &want(">=8.2", &[]), None, &here).unwrap().name, "d");
+        assert!(choose(&all, &want(">=9", &[]), None, &here).is_err());
+        assert_eq!(choose(&all, &want(">=8.2", &["sqlite3"]), Some("a"), &here).unwrap().name, "a", "a named one");
+        assert!(choose(&all, &want(">=8.4", &[]), Some("a"), &here).is_err(), "a named one that doesn't fit");
+        assert!(choose(&all, &want("", &[]), Some("c"), &here).is_err(), "another machine's");
+        assert_eq!(choose(&all, &want("", &[]), None, other).unwrap().name, "c", "built for another system: its runtimes");
+        assert!(choose(&all, &want("", &[]), Some("a"), other).is_err(), "a named one of another system");
         assert!(runs_here(&format!("{here}-gnu")) && runs_here("") && !runs_here(&format!("{here}x")));
+        assert!(target_fits("x86_64-linux-gnu", "x86_64-linux") && !target_fits("x86_64-windows", "x86_64-linux") && !target_fits("", "x86_64-nowhere"));
     }
 }

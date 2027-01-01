@@ -73,7 +73,14 @@ manifest key.
   never system PHPs; `runs_here` = the arch's linux target, any libc suffix), else downloads the pin (curl, sha256) into
   the shared root as `<sha256[..16]>`, and writes that name in the version folder's `.runtime` (so the sweep keeps
   it). `--phpxe-prefetch` gets it ready; uninstall never downloads. `PHPXE_RUNTIMES_INDEX` = another index (tests:
-  a file). e2e: "fetched PHP" in tests/e2e.sh.
+  a file). e2e: "fetched PHP" in tests/e2e.sh. **Builds for another system** (`build --target`, `fetch::TARGETS`,
+  `BuildOptions.target`/`Built.target`): the launcher = the release file of this version for that system
+  (`package::asset_for(console, target)`, `release_launcher_file`: `$PHPXE_LAUNCHERS/<asset>` first, else downloaded +
+  `.sha256` into ~/.cache/phpxe-desktop/launchers/<asset>-<version>; `console_launcher()` uses the same for this
+  system after PHPXE_CONSOLE_LAUNCHER), the runtime must be made for it (`fetch::target_fits(rt.target, target)`;
+  `runtime_folder(source, m, target)` filters the store and refuses this computer's, `fetch::choose(…, target)` pins
+  without downloading, `runtime import` stores a foreign runtime without running it, `runtime fetch --target`),
+  `dist/<command>.exe` for windows targets, protect uses this computer's PHP. e2e: "built for another system".
 - **Server** (`server.rs`): `php -S 127.0.0.1:<port> -t docroot router.php`, own process group + PDEATHSIG, port
   stable per id (`stable_port`) so the webview's storage stays, workers 4. `assets/router.php`: Host check, token
   (`?__phpxe=` → HttpOnly cookie → 303), mounts (realpath inside; html/svg/xml get `CSP: sandbox`), docroot files

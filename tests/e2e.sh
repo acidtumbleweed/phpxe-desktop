@@ -183,6 +183,32 @@ export PHPXE_RUNTIMES_INDEX=$work/none.json
 "$work/e2e-fetched" --prefetch | grep -q "$store/e2e-php" && echo "ok   a local PHP that fits wins" || { echo "FAIL local runtime"; fail=1; }
 unset PHPXE_RUNTIMES_INDEX
 
+echo "== built for another system (--target: a release launcher for it, a runtime made for it)"
+# The launcher comes from phpxe-desktop's release of this version: here a stand-in file of that name in PHPXE_LAUNCHERS.
+mkdir -p "$work/launchers" "$work/winrt/bin"
+printf 'MZ stand-in for the Windows window launcher' >"$work/launchers/phpxe-desktop-windows-x86_64.exe"
+printf 'not a php.exe' >"$work/winrt/bin/php.exe"
+echo '{"version":"8.4.1","extensions":["json","sqlite3"],"kind":"static","target":"x86_64-windows"}' >"$work/winrt/runtime.json"
+"$bin" runtime import "$work/winrt" --name winrt | grep -q "for x86_64-windows" && echo "ok   another system's runtime is stored without running it" || { echo "FAIL import for another system"; fail=1; }
+"$bin" build "$root/tests/e2e/app" --mode bundled --runtime e2e-php --target x86_64-windows -o "$work/e2e-win.exe" >/dev/null 2>&1 \
+    && { echo "FAIL a runtime of this computer went into a Windows build"; fail=1; } || echo "ok   a runtime of this computer is refused for another system"
+export PHPXE_LAUNCHERS=$work/launchers
+"$bin" build "$root/tests/e2e/app" --mode bundled --target x86_64-windows -o "$work/e2e-win.exe" | grep -q "for x86_64-windows" && echo "ok   built for x86_64-windows" || { echo "FAIL build --target"; fail=1; }
+head -c 43 "$work/e2e-win.exe" | grep -q "stand-in for the Windows window launcher" && echo "ok   that system's release launcher in front" || { echo "FAIL launcher"; fail=1; }
+"$bin" inspect "$work/e2e-win.exe" | grep -q "8.4.1 static (x86_64-windows)" && echo "ok   the runtime made for it inside" || { echo "FAIL inspect"; fail=1; }
+rm -rf "$work/winapp" && cp -r "$root/tests/e2e/app" "$work/winapp"
+"$bin" build "$work/winapp" --mode bundled --target x86_64-windows >/dev/null && [ -f "$work/winapp/dist/phpxe-desktop-e2e.exe" ] && echo "ok   dist/<command>.exe" || { echo "FAIL dist name: $(ls "$work/winapp/dist" 2>/dev/null)"; fail=1; }
+# Fetched for another system: pinned from the index, never downloaded here (the entry's file doesn't exist).
+# shellcheck disable=SC2016 # PHP code in single quotes
+php -r 'echo json_encode(["format" => 1, "runtimes" => [["name" => "win-php-b1", "php" => "8.4.1", "build" => 1, "kind" => "static", "target" => "x86_64-windows",
+    "extensions" => ["json", "sqlite3"], "url" => "file:///nowhere/win.tar.gz", "sha256" => str_repeat("0", 64), "size" => 1]]]);' >"$work/index/win.json"
+export PHPXE_RUNTIMES_INDEX=$work/index/win.json
+"$bin" build "$root/tests/e2e/app" --mode fetched --target x86_64-windows -o "$work/e2e-win-fetched.exe" >/dev/null \
+    && "$bin" inspect "$work/e2e-win-fetched.exe" | grep -q "fetched.*win-php-b1" && echo "ok   fetched for another system: pinned, not downloaded" || { echo "FAIL fetched --target"; fail=1; }
+unset PHPXE_RUNTIMES_INDEX PHPXE_LAUNCHERS
+"$bin" build "$root/tests/e2e/app" --target nope -o "$work/nope" >/dev/null 2>&1 && { echo "FAIL --target nope"; fail=1; } || echo "ok   an unknown target is refused"
+"$bin" runtime remove winrt >/dev/null
+
 echo "== packed (protect pack) and signed"
 "$bin" key new "$work/sign.key" >/dev/null
 "$bin" build "$root/tests/e2e/app" --protect pack --sign "$work/sign.key" -o "$work/e2e-packed"
