@@ -245,6 +245,23 @@ pub fn quiet(c: &mut Command) {
     c.creation_flags(CREATE_NO_WINDOW);
 }
 
+/// Starts a program that outlives this one (`shell.start`): this process isn't in the PHP server's job, so neither
+/// is what it starts; its own process group, no console window, nothing to read or write. Its pid.
+pub fn spawn_detached(program: &Path, args: &[String], cwd: Option<&Path>) -> io::Result<u32> {
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+    let mut c = Command::new(program);
+    c.args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
+    if let Some(d) = cwd {
+        c.current_dir(d);
+    }
+    let mut child = c.spawn()?;
+    let pid = child.id();
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(pid)
+}
+
 /// Prepares the PHP server's command: no console window.
 pub fn server_command(c: &mut Command) {
     quiet(c);

@@ -185,6 +185,17 @@ final class Desktop
         self::Call('shell.open', ['target' => $target]);
     }
 
+    /**
+     * Starts a program on its own, so it outlives this app (another app, a long job): the launcher starts it, in its
+     * own session on Linux and outside the app's job on Windows (where a program PHP starts itself ends with the app),
+     * with no terminal and nothing to read or write. Its process id.
+     */
+    public static function Start(string $program, array $args = [], ?string $cwd = null): int
+    {
+        $r = self::Call('shell.start', array_filter(['program' => $program, 'args' => array_values(array_map('strval', $args)), 'cwd' => $cwd], fn($v) => $v !== null));
+        return (int)($r['pid'] ?? 0);
+    }
+
     // endregion
 
     // region Background (manifest `background`)

@@ -13,7 +13,8 @@ manifest key.
   CREATE_NO_WINDOW for helper commands), the PHP server's lifetime (`server_command`/`server_started`/`stop_server`:
   Linux setpgid + PDEATHSIG + SIGTERM/SIGKILL of the group; Windows a job object that kills on close), processes
   (`process_alive`, `process_start` (a RUNNING process's start time: on Windows None once it ended, though a handle
-  held by whoever started it keeps the process object and its times around), `terminate`), `OS`, `exe_name`
+  held by whoever started it keeps the process object and its times around), `terminate`, `spawn_detached` (`shell.start`:
+  setsid / a new process group outside the server's job, no console, a thread reaps it)), `OS`, `exe_name`
   (".exe"), `release_asset`, `redirect_output`
   (keep_log: dup2 / SetStdHandle), `crash_notes` (Linux: the fatal-signal handler; Windows: nothing), `attach_console`
   (first thing in main; the Windows window launcher joins the parent's console when the standard handles are empty).
@@ -139,7 +140,11 @@ manifest key.
   Windows TerminateProcess); xe-control's Stop) without one)
   → the same `App::command` with `trusted = true`. **A new command** = a branch in `App::command` + bridge.js (if
   pages get it) + `Desktop.php` (if PHP gets it) + README tables + the e2e app. Pages may never open files/programs
-  (`shell.open` is http(s)/mailto for them); keep that line.
+  (`shell.open` is http(s)/mailto for them, `shell.start` refuses them); keep that line. `shell.start` (`Desktop::Start`)
+  is how an app starts another program that outlives it (xe-market starting an app, xe-developer's jobs): PHP's own
+  children die with the app on Windows (the server's job object). `php/src/Places.php` = where the tool keeps things
+  on this system for apps that look after other apps (roots, bin/apps dirs, `Installed($id)`, `Command()`, `Which`,
+  `Null`, `Target`): a new folder the launcher uses that such apps need = a method there, on both systems.
 - **Opening at a page**: `--phpxe-page=/path` / `--page=` (`launch::page_option`, `app_page` = a path of the app
   only): the first start's `start`; a second start's `app.activate` → `App::go_to` (main window `load_url`, then
   `show`). `Server::first_url` keeps a `#fragment` after the token. **Every app window loads through the token** (`App::open` → `first_url` for app paths: a desktop window opened at login, before any main window, has no cookie yet). A window that loses the cookie anyway (a reload or restarted page process) gets the router's 403 marked `X-Phpxe-Token: missing` and loads the same address again through the token (`rejoin_on_lost_token`, at most every 5 s); e2e `/forget` in tests/e2e/page. **App windows stay on the app** (load-changed in `App::open`, `stays_in_app`): a navigation off the app (link, script) is stopped and opened in the browser; a redirect off it is only stopped; browser windows are exempt. e2e: tests/e2e/page (also an open redirect).

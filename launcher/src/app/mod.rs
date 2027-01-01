@@ -1103,6 +1103,27 @@ impl App {
                 }
                 Value::Null
             }
+            "shell.start" => {
+                // A program started on its own (another app, a long job), from PHP only: it outlives this app, in its
+                // own session on Linux and outside the PHP server's job on Windows (a program PHP starts itself ends
+                // with the app there).
+                if !trusted {
+                    bail!("a page can't start programs; PHP starts them (Desktop::Start)");
+                }
+                let program = PathBuf::from(s("program").ok_or_else(|| anyhow!("start what? (program)"))?);
+                if !program.is_file() {
+                    bail!("{} doesn't exist", program.display());
+                }
+                let args: Vec<String> = args.get("args").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect()).unwrap_or_default();
+                let cwd = s("cwd").map(PathBuf::from);
+                if let Some(d) = &cwd {
+                    if !d.is_dir() {
+                        bail!("{} isn't a folder", d.display());
+                    }
+                }
+                let pid = crate::platform::spawn_detached(&program, &args, cwd.as_deref()).with_context(|| format!("{} couldn't be started", program.display()))?;
+                json!({ "pid": pid })
+            }
             _ => bail!("there's no command \"{cmd}\""),
         })
     }

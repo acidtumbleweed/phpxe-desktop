@@ -15,6 +15,7 @@ $want = [
     'js.php' => ['main'],
     'js.event' => ['from' => 'php'],
     'js.shellFile' => 'ERROR a page can open web addresses (http, https, mailto); files are opened from PHP',
+    'js.shellStart' => 'ERROR a page can\'t start programs; PHP starts them (Desktop::Start)',
     'js.devtools' => 'ERROR the inspector is only there while developing (phpxe-desktop run)',
     'js.openOther' => 'ERROR a window shows the app\'s own pages: "https://example.com/" isn\'t one (use shell.open for other addresses, or {browser: true} for an http(s) page in a window)',
     'js.mount' => 'mounted',
@@ -49,6 +50,8 @@ $want = [
     'php.windows' => ['main'],
     'php.unknown' => 'there\'s no command "nope"',
     'php.wrongToken' => 'wrong token',
+    'php.start' => true,
+    'php.startMissing' => '/nowhere/such-program doesn\'t exist',
 ];
 // The dialogs, message boxes and notifications need tests/e2e/session.sh's helpers (xdotool, dunst).
 if (getenv('E2E_DESKTOP') === '1') {

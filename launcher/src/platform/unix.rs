@@ -7,7 +7,7 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 /// What a control channel's file is called: a Unix socket.
@@ -155,6 +155,28 @@ pub fn server_command(c: &mut Command) {
 
 /// The PHP server has started (Windows ties it to the launcher here).
 pub fn server_started(_child: &Child) {}
+
+/// Starts a program that outlives this one (`shell.start`): its own session (setsid), nothing to read or write, and
+/// a thread waits for it so it never lingers as a zombie. Its pid.
+pub fn spawn_detached(program: &Path, args: &[String], cwd: Option<&Path>) -> io::Result<u32> {
+    let mut c = Command::new(program);
+    c.args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    if let Some(d) = cwd {
+        c.current_dir(d);
+    }
+    unsafe {
+        c.pre_exec(|| {
+            libc::setsid();
+            Ok(())
+        });
+    }
+    let mut child = c.spawn()?;
+    let pid = child.id();
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(pid)
+}
 
 /// Ends the PHP server: SIGTERM to its whole group, SIGKILL when it hasn't left after a moment.
 pub fn stop_server(child: &mut Child) {

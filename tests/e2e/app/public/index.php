@@ -37,6 +37,14 @@ if ($path === '/php') {
     $bad = @stream_socket_client('unix://' . getenv('PHPXE_CONTROL'));
     fwrite($bad, json_encode(['token' => 'wrong', 'cmd' => 'app.info']) . "\n");
     $r['wrongToken'] = json_decode(fgets($bad), true)['error'] ?? null;
+    // A program started on its own: it runs (the file appears) and its pid is real.
+    $mark = Desktop::DataDir('files') . '/started.txt';
+    @unlink($mark);
+    $pid = Desktop::Start('/bin/sh', ['-c', 'echo "$$" > "$1"', 'sh', $mark], Desktop::DataDir('files'));
+    for ($i = 0; $i < 50 && !is_file($mark); $i++)
+        usleep(100000);
+    $r['start'] = $pid > 0 && is_file($mark) && (int)trim((string)file_get_contents($mark)) === $pid;
+    try { Desktop::Start('/nowhere/such-program'); } catch (\Phpxe\Desktop\DesktopException $e) { $r['startMissing'] = $e->getMessage(); }
     file_put_contents(Desktop::DataDir('files') . '/hello.txt', 'mounted');
     file_put_contents(Desktop::DataDir('files') . '/page.html', '<script>parent.postMessage("ran", "*")</script>');
     $add('php', $r);
@@ -95,6 +103,7 @@ if ($path === '/second') {
   r.event = got;
   r.title = document.title;
   await t('shellFile', () => phpxe.shell.open('/etc/hostname').then(() => 'opened'));
+  await t('shellStart', () => phpxe.call('shell.start', {program: '/bin/true'}).then(() => 'started'));
   await t('devtools', () => phpxe.window.devtools().then(() => 'opened'));
   await t('openOther', () => phpxe.window.open('https://example.com/'));
   await t('mount', () => fetch('/files/hello.txt').then(x => x.text()));

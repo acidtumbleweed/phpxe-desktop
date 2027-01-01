@@ -549,11 +549,23 @@ if (Desktop::IsDesktop()) {
 | `Emit($name, $data, $label)` | An event for the pages. |
 | `OpenFile`, `OpenFiles`, `OpenFolder`, `SaveFile`, `Message` | Dialogs (they wait for the answer). |
 | `Notify`, `GetClipboard`, `SetClipboard`, `OpenExternal` | Notifications, the clipboard, the browser or the file's own app. |
+| `Start($program, $args, $cwd)` | Starts a program on its own, so it outlives the app (another app, a long job): the launcher starts it, detached, with nothing to read or write; its pid. On Windows a program PHP starts itself ends with the app (the PHP server runs in a job that takes its children with it): use this. |
 | `Autostart($on)`, `KeepRunning($on)`, `SetTray($tooltip, $attention)` | Starting at login, the tray icon (see [Background apps](#background-apps)). |
 | `Call($command, $args)`, `Quit()` | Any launcher command. |
 
 PHP is the app's way to the file system and the network, as on any server: `file_get_contents`, PDO, curl and so on
 work, with the user's own rights.
+
+`Phpxe\Desktop\Places` is for apps that look after other apps (a store, a control panel, a development tool): where
+phpxe-desktop keeps things on this system, the same folders the launcher uses. `DataRoot()`, `CacheRoot()`,
+`ConfigRoot()` (Linux: the XDG folders; Windows: `%APPDATA%` for data and settings, `%LOCALAPPDATA%` for caches),
+`ToolConfig()` (settings.json, runtimes.json, signing.key), `SystemConfig()` (everyone's runtimes.json),
+`RuntimeStore()`, `VersionStore()`, `BinDir($system)` (the commands: `~/.local/bin` or `%LOCALAPPDATA%\phpxe-desktop\bin`),
+`AppsDir($system)` (installed apps, one folder per id), `Installed($id)` (its installed.json), `Command()` (the
+phpxe-desktop command: `PHPXE_DESKTOP_COMMAND`, then the install places, then the PATH), `Which($name)` (the PATH's own
+separator; `.exe`/`.cmd`/`.bat` on Windows), `Exe($name)`, `Null()` (`/dev/null` or `NUL`), `Target()` and `Arch()`
+(`x86_64-linux`, `x86_64-windows`…, as the runtimes index names them). An app's OWN folders are `Desktop::DataDir()`
+and `Desktop::CacheDir()`.
 
 ## The OS from JavaScript
 
@@ -741,7 +753,7 @@ type and uninstalled).
 | `launcher/src/install.rs` | `--install` / `--uninstall`. |
 | `launcher/src/platform/` | Where Linux and Windows differ: the control channel, processes, private files, shortcuts. |
 | `launcher/src/tray/`, `autostart.rs` | The tray icon (`sni.rs`: StatusNotifierItem + dbusmenu over gio; `win.rs`: the notification area), starting at login. |
-| `php/src/Desktop.php`, `LocalApi.php` | The PHP library (composer `acidtumbleweed/phpxe-desktop`); calling another app's local API. |
+| `php/src/Desktop.php`, `LocalApi.php`, `Places.php` | The PHP library (composer `acidtumbleweed/phpxe-desktop`); calling another app's local API; where phpxe-desktop keeps things on this system (for apps that look after other apps). |
 | `examples/hello` | The template (`new`), a phpxe app. |
 | `examples/todo` | The guide's tutorial app: a to-do list (SQLite, forms, dialogs, a file save). |
 | `examples/xepress` | xepress as a desktop app. |
