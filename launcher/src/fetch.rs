@@ -179,10 +179,10 @@ pub fn download(pin: &Entry) -> Result<PathBuf> {
         return Ok(target);
     }
     let root = payload::runtimes_root();
-    fs::create_dir_all(&root)?;
+    fs::create_dir_all(&root).with_context(|| format!("can't create {}", root.display()))?;
     let tmp = root.join(format!(".fetch-{}-{}", &pin.sha256[..16], std::process::id()));
     let _ = fs::remove_dir_all(&tmp);
-    fs::create_dir_all(&tmp)?;
+    fs::create_dir_all(&tmp).with_context(|| format!("can't create {}", tmp.display()))?;
     let result = (|| -> Result<()> {
         let bytes = get(&pin.url)?;
         let got = hex::encode(Sha256::digest(&bytes));
@@ -196,11 +196,16 @@ pub fn download(pin: &Entry) -> Result<PathBuf> {
         runtime::bundled(&rt)?;
         fs::write(rt.join(".complete"), &pin.sha256)?;
         if !complete(&target) {
-            let _ = fs::remove_dir_all(&target);
+            // A folder left without its binary (an antivirus took it) goes first; one that can't be removed (its
+            // permissions changed when the antivirus put files back) is named, since a rename onto it is refused.
+            let removed = fs::remove_dir_all(&target);
             if let Err(e) = fs::rename(&rt, &target)
                 && !complete(&target)
             {
-                return Err(e.into());
+                return Err(e).with_context(|| match removed {
+                    Err(r) if target.exists() => format!("can't replace {} (it couldn't be removed: {r}): check who owns that folder", target.display()),
+                    _ => format!("can't put the runtime in {}", target.display()),
+                });
             }
         }
         Ok(())
