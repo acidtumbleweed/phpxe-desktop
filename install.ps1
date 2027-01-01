@@ -278,16 +278,23 @@ function Install-DevTools {
         Install-Winget 'Rustlang.Rustup' 'Rust (rustup)'
     }
     # PHP to run apps while making them: a static one from the runtimes index, registered for `phpxe-desktop run`.
-    $out = (Lines $pxd @('runtime', 'list')) -join "`n"
-    if ($out -match 'PHP \d') {
-        Note 'PHP for running apps: phpxe-desktop has a runtime already.'
+    # Judged by the php.exe itself, not the list: an antivirus that took the file leaves the folder and the entry.
+    $store = Join-Path $env:APPDATA 'phpxe-desktop\runtimes'
+    foreach ($d in @(Get-ChildItem -Path $store -Directory -ErrorAction SilentlyContinue)) {
+        if (-not (Get-ChildItem -Path $d.FullName -Filter php.exe -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1)) {
+            Note "The PHP in $($d.FullName) is gone (an antivirus took it?): removing the rest, fetching it again."
+            Remove-Item -Path $d.FullName -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+    $php = Get-ChildItem -Path $store -Filter php.exe -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($php) {
+        Note "PHP for running apps: $($php.FullName)"
     } else {
         Note 'Downloading a static PHP for running apps (phpxe-desktop runtime fetch)...'
         $code = Run $pxd @('runtime', 'fetch')
         if ($code -ne 0) { Note 'It could not be fetched now: phpxe-desktop runtime fetch later.' }
+        $php = Get-ChildItem -Path $store -Filter php.exe -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
     }
-    $store = Join-Path $env:APPDATA 'phpxe-desktop\runtimes'
-    $php = Get-ChildItem -Path $store -Filter php.exe -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
     # Registered for `phpxe-desktop run` (the store alone is for bundling). -not binds before -match: compare first.
     if ($php -and (((Lines $pxd @('runtime', 'list')) -join "`n") -notmatch 'default')) {
         Run $pxd @('runtime', 'add', $php.FullName) | Out-Null

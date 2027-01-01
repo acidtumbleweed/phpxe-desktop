@@ -129,7 +129,7 @@ pub fn local() -> Vec<(PathBuf, RuntimeInfo)> {
     if let Ok(entries) = fs::read_dir(payload::runtimes_root()) {
         for e in entries.flatten() {
             let p = e.path();
-            if e.file_name().to_string_lossy().starts_with('.') || !p.join(".complete").exists() {
+            if e.file_name().to_string_lossy().starts_with('.') || !complete(&p) {
                 continue;
             }
             if let Some(info) = info_of(&p) {
@@ -163,13 +163,19 @@ fn pinned_dir(pin: &Entry) -> PathBuf {
     payload::runtimes_root().join(&pin.sha256[..16.min(pin.sha256.len())])
 }
 
+/// A stored runtime that is whole: unpacked to the end (`.complete`) and its PHP binary still there. An antivirus
+/// that takes the binary leaves the folder and the marker; such a folder counts as missing and is fetched again.
+fn complete(dir: &Path) -> bool {
+    dir.join(".complete").exists() && runtime::bundled(dir).is_ok()
+}
+
 /// Downloads a pinned runtime into the shared folder (once), checking its sha256. Returns its folder.
 pub fn download(pin: &Entry) -> Result<PathBuf> {
     if pin.sha256.len() != 64 || !pin.sha256.chars().all(|c| c.is_ascii_hexdigit()) {
         bail!("the runtime {} has no valid sha256", pin.name);
     }
     let target = pinned_dir(pin);
-    if target.join(".complete").exists() {
+    if complete(&target) {
         return Ok(target);
     }
     let root = payload::runtimes_root();
@@ -189,10 +195,10 @@ pub fn download(pin: &Entry) -> Result<PathBuf> {
         let rt = package::runtime_root(&tmp.join("x"))?;
         runtime::bundled(&rt)?;
         fs::write(rt.join(".complete"), &pin.sha256)?;
-        if !target.join(".complete").exists() {
+        if !complete(&target) {
             let _ = fs::remove_dir_all(&target);
             if let Err(e) = fs::rename(&rt, &target)
-                && !target.join(".complete").exists()
+                && !complete(&target)
             {
                 return Err(e.into());
             }
