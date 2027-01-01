@@ -82,6 +82,10 @@ commands. `-NoMarket`, `-NoControl`, `-NoWidget`, `-NoDeps` (no WebView2 or wing
 that has it ("An Application Control policy has blocked this file"): `Unblock-File` it first (the installer does that
 with every file it downloads; xe-market writes its downloads without the mark), then run it and it offers to install.
 
+**[docs/WINDOWS.md](docs/WINDOWS.md)** is the Windows guide: updating and removing, where everything lives, making apps
+there, and what to do when Smart App Control, SmartScreen, an antivirus, a ransomware guard or a firewall blocks the
+installer, an app or its PHP (nothing is Authenticode-signed yet), with the checks that tell which one it is.
+
 ## How it works
 
 ```
@@ -712,6 +716,8 @@ To run apps, a computer needs WebKitGTK 4.1 (`libwebkit2gtk-4.1-0`, already on U
 doctor` checks it all.
 
 ### Windows
+
+(For using and troubleshooting phpxe-desktop on Windows, see [docs/WINDOWS.md](docs/WINDOWS.md).)
 
 What works today: the launcher builds on Windows (`cargo build --release` with the MSVC toolchain; the console
 launcher with `--no-default-features`, also from Linux with `rustup target add x86_64-pc-windows-gnu`,

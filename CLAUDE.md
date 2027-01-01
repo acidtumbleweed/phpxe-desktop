@@ -47,6 +47,11 @@ manifest key.
   (the registry entries checked) and `--uninstall`). Wine doesn't run in the dev container; the Windows files are only
   exercised in CI.
 
+- **docs/WINDOWS.md** = the Windows guide for people (install/update, folders, making apps there, and every security
+  block met so far with its symptom, cause and way past: Smart App Control, SmartScreen, antivirus quarantine of the
+  static php.exe, ransomware guards, per-program firewalls). A new Windows-only behaviour, folder or failure we learn
+  of goes there (its table of messages too); the apps' READMEs link to it instead of repeating it.
+
 - **One binary, two roles**: `main.rs` looks for a payload at the end of its own file (`payload::find`: trailer
   `[zip len u64 LE][sha256][PHPXEAP1]`): with one it's that app (`launch::app_main`), without it's the CLI (`cli.rs`).
   `build` = this launcher's own bytes (`payload::launcher_bytes`) + a zip of `app/…` (+ `runtime/…` when bundled).
