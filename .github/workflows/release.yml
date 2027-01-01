@@ -1,4 +1,6 @@
-# On a pushed tag v<version>: the launcher for Linux (x86_64 and arm64), attached to the release.
+# On a pushed tag v<version>: the launchers for Linux (x86_64 and arm64) and Windows (x86_64), attached to the
+# release: phpxe-desktop-<os>-<arch>[.exe] (the window launcher) and phpxe-desktop-console-<os>-<arch>[.exe], each
+# with its .sha256 (platform::release_asset names them).
 name: Release
 
 on:
@@ -39,8 +41,39 @@ jobs:
           name: launcher-${{ matrix.os }}
           path: out/*
 
+  # Windows: MSVC (WebView2's static loader is MSVC-only), the window launcher and the console one.
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build
+        shell: pwsh
+        working-directory: launcher
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $want = $env:GITHUB_REF_NAME.Substring(1)
+          $have = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          if ($want -ne $have) { Write-Error "Cargo.toml says $have, the tag $want"; exit 1 }
+          cargo build --release
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo build --release --no-default-features --target-dir target/console
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force -Path ..\out | Out-Null
+          Copy-Item target\release\phpxe-desktop.exe ..\out\phpxe-desktop-windows-x86_64.exe
+          Copy-Item target\console\release\phpxe-desktop.exe ..\out\phpxe-desktop-console-windows-x86_64.exe
+          foreach ($f in 'phpxe-desktop-windows-x86_64.exe', 'phpxe-desktop-console-windows-x86_64.exe') {
+            # The same form as sha256sum's: "<hash>  <name>", lower case, one line.
+            $h = (Get-FileHash -Algorithm SHA256 "..\out\$f").Hash.ToLower()
+            [System.IO.File]::WriteAllText("$PWD\..\out\$f.sha256", "$h  $f`n")
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: launcher-windows
+          path: out/*
+
   publish:
-    needs: build
+    needs: [build, build-windows]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/download-artifact@v4
