@@ -901,11 +901,22 @@ fn webkit_found() -> bool {
         .unwrap_or(false)
 }
 
-/// Elsewhere the system's own web view draws the windows (Windows: WebView2, part of Windows 11 and of Windows 10
-/// since Edge came with it).
+/// Elsewhere the system's own web view draws the windows. On Windows that's WebView2 (part of Windows 11, and of
+/// Windows 10 since Edge came with it): found when the GUI launcher can ask its version.
 #[cfg(not(target_os = "linux"))]
 fn webkit_found() -> bool {
-    true
+    webview_version().is_some()
+}
+
+/// The WebView2 runtime's version on Windows (the console launcher has no webview to ask).
+#[cfg(all(windows, feature = "gui"))]
+fn webview_version() -> Option<String> {
+    wry::webview_version().ok()
+}
+
+#[cfg(all(windows, not(feature = "gui")))]
+fn webview_version() -> Option<String> {
+    Some(String::new())
 }
 
 fn doctor(args: &[&str]) -> Result<()> {
@@ -913,19 +924,28 @@ fn doctor(args: &[&str]) -> Result<()> {
     let ok = |b: bool| if b { "ok " } else { "!! " };
     println!("phpxe-desktop {} ({})", env!("CARGO_PKG_VERSION"), pack::target());
     let webkit = webkit_found();
-    println!("{}WebKitGTK 4.1{}", ok(webkit), if webkit { "" } else { ": sudo apt install libwebkit2gtk-4.1-0" });
-    let video = crate::video::check();
-    match (&video.install, video.lacking.is_empty()) {
-        (_, true) => println!("{}video in app windows: GStreamer plugins for WebM, MP4, H.264 and VP9", ok(true)),
-        (Some(cmd), _) => println!("{}video in app windows: GStreamer plugins missing for {}: {cmd}", ok(false), video.lacking.join(", ")),
-        (None, _) => println!("{}video in app windows: GStreamer plugins missing for {} (gstreamer libav, from RPM Fusion or Packman on this distribution)", ok(false), video.lacking.join(", ")),
+    #[cfg(target_os = "linux")]
+    {
+        println!("{}WebKitGTK 4.1{}", ok(webkit), if webkit { "" } else { ": sudo apt install libwebkit2gtk-4.1-0" });
+        let video = crate::video::check();
+        match (&video.install, video.lacking.is_empty()) {
+            (_, true) => println!("{}video in app windows: GStreamer plugins for WebM, MP4, H.264 and VP9", ok(true)),
+            (Some(cmd), _) => println!("{}video in app windows: GStreamer plugins missing for {}: {cmd}", ok(false), video.lacking.join(", ")),
+            (None, _) => println!("{}video in app windows: GStreamer plugins missing for {} (gstreamer libav, from RPM Fusion or Packman on this distribution)", ok(false), video.lacking.join(", ")),
+        }
+        let display = std::env::var("DISPLAY").is_ok() || std::env::var("WAYLAND_DISPLAY").is_ok();
+        println!("{}a display{}", ok(display), if display { "" } else { " (no DISPLAY or WAYLAND_DISPLAY: windows can't open here)" });
+        #[cfg(feature = "gui")]
+        match notify_rust::get_server_information() {
+            Ok(i) => println!("{}notifications ({} {})", ok(true), i.name, i.version),
+            Err(e) => println!("{}notifications: no notification service answers ({e}); apps' notifications won't show", ok(false)),
+        }
     }
-    let display = std::env::var("DISPLAY").is_ok() || std::env::var("WAYLAND_DISPLAY").is_ok();
-    println!("{}a display{}", ok(display), if display { "" } else { " (no DISPLAY or WAYLAND_DISPLAY: windows can't open here)" });
-    #[cfg(feature = "gui")]
-    match notify_rust::get_server_information() {
-        Ok(i) => println!("{}notifications ({} {})", ok(true), i.name, i.version),
-        Err(e) => println!("{}notifications: no notification service answers ({e}); apps' notifications won't show", ok(false)),
+    #[cfg(windows)]
+    match webview_version() {
+        Some(v) if v.is_empty() => println!("{}WebView2 (not checked by the console launcher)", ok(webkit)),
+        Some(v) => println!("{}WebView2 {v}", ok(webkit)),
+        None => println!("{}WebView2: not installed (it comes with Microsoft Edge; the Evergreen runtime installer is at https://developer.microsoft.com/microsoft-edge/webview2/)", ok(webkit)),
     }
     for p in runtime::config_paths() {
         println!("   runtime config {} {}", p.display(), if p.exists() { "" } else { "(none)" });

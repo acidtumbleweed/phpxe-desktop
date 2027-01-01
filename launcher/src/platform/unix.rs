@@ -192,3 +192,66 @@ pub fn process_start(pid: u32) -> Option<u64> {
 pub fn terminate(pid: u32, force: bool) {
     unsafe { libc::kill(pid as i32, if force { libc::SIGKILL } else { libc::SIGTERM }) };
 }
+
+/// `keep_log`: the launcher's stdout (`out`) and/or stderr (`err`) go to `f` from now on (dup2 over the descriptors,
+/// so WebKit's and GStreamer's own messages land there too).
+pub fn redirect_output(f: &fs::File, out: bool, err: bool) {
+    use std::os::unix::io::AsRawFd;
+    for (fd, on) in [(1, out), (2, err)] {
+        if on {
+            // SAFETY: both descriptors are open; dup2 only replaces fd's entry.
+            unsafe {
+                libc::dup2(f.as_raw_fd(), fd);
+            }
+        }
+    }
+}
+
+/// The fatal signals (SIGSEGV, BUS, ILL, FPE, ABRT) get a handler that writes which signal and the stack (each
+/// frame's library and offset: enough to tell WebKit from a driver from GStreamer) to stderr (the terminal, or
+/// launcher.log), then lets the signal end the process as before, core dump included (`SA_RESETHAND`: a second fault
+/// inside the handler ends it too). glibc only: musl has no `backtrace`.
+pub fn crash_notes() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    unsafe {
+        for sig in [libc::SIGSEGV, libc::SIGBUS, libc::SIGILL, libc::SIGFPE, libc::SIGABRT] {
+            let mut a: libc::sigaction = std::mem::zeroed();
+            a.sa_sigaction = crashed as extern "C" fn(libc::c_int, *mut libc::siginfo_t, *mut libc::c_void) as usize;
+            a.sa_flags = libc::SA_SIGINFO | libc::SA_ONSTACK | libc::SA_RESETHAND | libc::SA_NODEFER;
+            libc::sigemptyset(&mut a.sa_mask);
+            libc::sigaction(sig, &a, std::ptr::null_mut());
+        }
+    }
+}
+
+/// The handler: only write(2) and glibc's backtrace, which need no allocation.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+extern "C" fn crashed(sig: libc::c_int, _: *mut libc::siginfo_t, _: *mut libc::c_void) {
+    let name: &[u8] = match sig {
+        libc::SIGSEGV => b"segmentation fault",
+        libc::SIGBUS => b"bus error",
+        libc::SIGILL => b"illegal instruction",
+        libc::SIGFPE => b"arithmetic error",
+        libc::SIGABRT => b"abort",
+        _ => b"fatal signal",
+    };
+    let digits = [b'0' + ((sig / 10) % 10) as u8, b'0' + (sig % 10) as u8];
+    unsafe {
+        let out = |b: &[u8]| {
+            libc::write(2, b.as_ptr() as *const libc::c_void, b.len());
+        };
+        out(b"\n---- the window process crashed: ");
+        out(name);
+        out(b" (signal ");
+        out(if sig >= 10 { &digits[..] } else { &digits[1..] });
+        out(b"); the stack, newest first:\n");
+        let mut frames = [std::ptr::null_mut::<libc::c_void>(); 64];
+        let n = libc::backtrace(frames.as_mut_ptr(), frames.len() as libc::c_int);
+        libc::backtrace_symbols_fd(frames.as_ptr(), n, 2);
+        out(b"---- the process ends now\n");
+        libc::raise(sig);
+    }
+}
+
+/// A console is always there on Unix (or the output was sent somewhere by whoever started the process).
+pub fn attach_console() {}

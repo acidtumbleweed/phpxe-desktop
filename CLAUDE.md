@@ -1,7 +1,7 @@
 # phpxe-desktop: notes for Claude
 
 Desktop apps built with phpxe (and xepress): one executable file per app. Rust launcher (launcher/, tao + wry, the OS
-webview: WebKitGTK 4.1 on Linux) + PHP's built-in server + a PHP library (php/src, composer
+webview: WebKitGTK 4.1 on Linux, WebView2 on Windows) + PHP's built-in server + a PHP library (php/src, composer
 `acidtumbleweed/phpxe-desktop`). Linux first; Windows under way (below); macOS later. README.md has the map and every
 manifest key.
 
@@ -12,9 +12,13 @@ manifest key.
   `replace_file` (rename; Windows moves an open target aside first), `shell` (`sh -c` / `cmd /C`), `quiet` (Windows:
   CREATE_NO_WINDOW for helper commands), the PHP server's lifetime (`server_command`/`server_started`/`stop_server`:
   Linux setpgid + PDEATHSIG + SIGTERM/SIGKILL of the group; Windows a job object that kills on close), processes
-  (`process_alive`, `process_start`, `terminate`), `OS`, `exe_name` (".exe"), `release_asset`. Nothing outside it
-  may `use std::os::unix`, `libc` or `windows_sys`. Windows-only there: `start_menu_dir`, `program_files`,
-  `shortcut` (.lnk via PowerShell), `add_to_user_path`, `run_at_login` (HKCU Run), `icon_file` (PNG → .ico).
+  (`process_alive`, `process_start`, `terminate`), `OS`, `exe_name` (".exe"), `release_asset`, `redirect_output`
+  (keep_log: dup2 / SetStdHandle), `crash_notes` (Linux: the fatal-signal handler; Windows: nothing), `attach_console`
+  (first thing in main; the Windows window launcher joins the parent's console when the standard handles are empty).
+  Nothing outside it may `use std::os::unix`, `libc` or `windows_sys` (`app/win.rs` uses the `windows` and
+  webview2-com crates for WebView2 itself, nothing else). Windows-only there: `start_menu_dir`, `program_files`,
+  `shortcut` (.lnk via PowerShell), `add_to_user_path`, `run_at_login` (HKCU Run), `icon_file` (PNG → .ico),
+  `app_user_model_id` (the taskbar's grouping id, set before the first window).
   **Windows control channel**: TCP on 127.0.0.1 (an ephemeral port) + a file `<hash>.control` in
   `%LOCALAPPDATA%\phpxe-desktop\run` (lines: `127.0.0.1:port`, a 48-hex key, the label `id[@profile]`, the pid); a
   client writes the key line first (`admit`, 5 s), anything else is dropped; `php/src/Desktop.php` does the same.
@@ -22,11 +26,14 @@ manifest key.
   `bin\<command>.cmd` shims (the tool itself `bin\phpxe-desktop.exe`, the folder put on the user PATH), a Start Menu
   `.lnk`, autostart = the Run key + `autostart\<id>.txt`; `--system` = `Program Files\phpxe-desktop`. No file types
   yet. Runtimes: `bin\php.exe` + the DLLs beside it, `ext\php_<name>.dll`; target `x86_64-windows`
-  (`pack::target`, `fetch::target`). **Checks**: `cargo check --target x86_64-pc-windows-gnu --no-default-features`
-  must pass (gcc-mingw-w64 links it; the GUI build isn't ported yet: app.rs, tray.rs, rfd and gtk are WebKitGTK), and
-  CI's `windows` job runs the console launcher's unit tests + `tests/e2e-windows.ps1` (a static PHP from
-  dl.static-php.dev: runtime pack, a console app built, run, installed, stopped, uninstalled, `setup`). Wine doesn't
-  run in the dev container; the Windows file is only exercised in CI.
+  (`pack::target`, `fetch::target`). **Checks**: `cargo check --target x86_64-pc-windows-gnu` (the window launcher)
+  and `--no-default-features` (the console one) must both pass (gcc-mingw-w64 links the console one; the window one
+  only type-checks here: webview2-com-sys links WebView2's static loader on MSVC alone, so Windows GUI binaries are
+  built on windows-latest), and CI's `windows` job builds both (MSVC; the window launcher into `target/gui`), runs
+  both sets of unit tests and `tests/e2e-windows.ps1` (a static PHP from dl.static-php.dev: runtime pack, a console
+  app built, run, installed, stopped, uninstalled, `setup`; with `-Gui`: a window app built, started, its window
+  title = the page's `<title>`, its `.control` file, stopped through `stop`, exit 0). Wine doesn't run in the dev
+  container; the Windows files are only exercised in CI.
 
 - **One binary, two roles**: `main.rs` looks for a payload at the end of its own file (`payload::find`: trailer
   `[zip len u64 LE][sha256][PHPXEAP1]`): with one it's that app (`launch::app_main`), without it's the CLI (`cli.rs`).
@@ -67,11 +74,30 @@ manifest key.
   (never .php, never a hidden segment but .well-known/), else the entry. `$serve` = ETag/Last-Modified → 304, one
   Range → 206 (416), HEAD, nosniff. It
   loads `Desktop.php` (copied to `{cache}/run/` by `support_files`). Env for PHP = `server::environment` (PHPXE_*).
-- **Windows** (`app.rs`): tao event loop with `UserEvent`s; WM_CLASS/prgname = the app id (the menu entry's
+- **Windows** (`app/mod.rs`, the same on every system: tao event loop with `UserEvent`s, `App::command`, the control
+  thread; what differs is the `ui` module = `app/gtk.rs` on Linux, `app/win.rs` on Windows, picked by `cfg_attr(path)`:
+  one interface implemented twice: `Shared` (the web context), `prepare`/`started` (before/after the event loop),
+  `PageParams` + `build_page(shared, window, params, configure)` (the core's closure adds the cross-platform wry chain,
+  ui builds it and wires the system's web view: Ready, staying on the app, the token rejoin, the hung-page watch,
+  shortcuts, the bar and its `Views`), `Page` (derefs to the wry WebView; `tick()`, `resized()`), `Views`
+  (open/has/show/close/load/back/forward/reload/stop/zoom/move_to/list/devtools/set_bar/resized/tick/count),
+  `add_bar`, `keep_layer`, `Shortcuts`/`parse_shortcuts`, `message_box`, `file_dialog`. Shared helpers stay in the
+  core: `split_shortcut` (modifiers + one key; GTK names the key for `accelerator_parse`, Windows maps it to a
+  virtual-key code), `rejoin_url`, `filters`, `stays_in_app`, `Crashes`/`crash_page`. A new window-side feature =
+  both files, or the core when wry has it). **Linux** (`gtk.rs`): WM_CLASS/prgname = the app id (the menu entry's
   StartupWMClass), but the GTK application id (a D-Bus name: a second process with it just exits) only for the installed
   copy of a single-instance app, never in `run` (a dev copy must start beside the installed one: xe-developer running
   its own clone) or for multi-instance apps; each window a wry WebView (`build_gtk` into
-  `default_vbox`), one `WebContext` (data in `{cache}/webview`). **Desktop windows** (`window.open` option `desktop` =
+  `default_vbox`), one `WebContext` (data in `{cache}/webview`). **Windows the OS** (`win.rs`): the application user
+  model id = the class; every page and view is a child of its tao window with bounds from `Layout` (the bar page at
+  the top, views below; set again on `WindowEvent::Resized`, `window.setBar`, full screen); WebView2 events through
+  webview2-com handlers (ContentLoading = Ready, NavigationStarting = stays_in_app (IsRedirected = only stopped),
+  WebResourceResponseReceived = the 403 rejoin, ProcessFailed = reload or the crash page, AcceleratorKeyPressed on the
+  controller = shortcuts (modifiers from GetKeyState), ContainsFullScreenElementChanged = `UserEvent::ViewAsk
+  Fullscreen` (the core makes the window full screen and hides the bar), WindowCloseRequested = `ViewAsk::Close`);
+  a hung page (the `"0"` script unanswered for HUNG_FOR) is reloaded (no call ends a page's process); pop-ups keep
+  their opener through wry's `NewWindowResponse::Create` with a view made in the opener's environment (`kind` popup
+  only with a size/position, else link); `thirdPartyCookies` is a no-op; `keep_layer` nothing (tao asked at creation). **Desktop windows** (`window.open` option `desktop` =
   frameless + transparent + layer below + all workspaces + skip taskbar/pager + unfocused, each also alone; `Win.desktop`):
   no manifest min size, the layer asked again 400 ms after showing (openbox loses it otherwise), `show()`/`target()`
   prefer the app's own window over them; `window.move/bounds/drag/setLayer`, event `window.moved` (logical px);
@@ -81,11 +107,12 @@ manifest key.
   WebKit's own is-web-process-responsive false that long) = `terminate_web_process`; web-process-terminated = `reload`,
   but the third end within `CRASH_WINDOW` (`Crashes`) = `crash_page` through `load_alternate_html` (what happened, the
   log, the settings to try, a link to load it again), never a loop. **The launcher's own output is kept** (`keep_log`,
-  from `launch` for installed apps, never `run`): stdout/stderr that aren't terminals are `dup2`'d onto
-  `{cache}/logs/launcher.log` (turned over past 2 MB; `LOG_FILE` names it on the crash page) after a "---- <app> started
-  <date_time>" line, so a window started from the menu or by another app leaves its last words somewhere; `crash_notes()`
-  (every launch) gives SIGSEGV/BUS/ILL/FPE/ABRT a handler that writes the signal and glibc's `backtrace_symbols_fd` stack
-  to fd 2, then re-raises (`SA_RESETHAND`): the log tells WebKit from a driver from GStreamer. **Video** = `video.rs`:
+  from `launch` for installed apps, never `run`): stdout/stderr that aren't terminals (`IsTerminal`) go to
+  `{cache}/logs/launcher.log` (`platform::redirect_output`; turned over past 2 MB; `LOG_FILE` names it on the crash
+  page) after a "---- <app> started <date_time>" line, so a window started from the menu or by another app leaves its
+  last words somewhere; `crash_notes()` (every launch; `platform::crash_notes`) gives SIGSEGV/BUS/ILL/FPE/ABRT a
+  handler on Linux that writes the signal and glibc's `backtrace_symbols_fd` stack to fd 2, then re-raises
+  (`SA_RESETHAND`): the log tells WebKit from a driver from GStreamer. **Video** = `video.rs`:
   the GStreamer plugins web video needs (`NEEDS`: vpx, isomp4 (good), videoparsersbad (bad), libav), found in the
   GST_PLUGIN_* folders + the distribution's; `doctor` and `info --json` `video` report `missing`/`install` in the
   package names of the package manager on the PATH (`DISTROS`: apt, dnf, pacman, zypper; libav isn't in Fedora's or
@@ -110,7 +137,7 @@ manifest key.
   (`Desktop::Profile/ProfileDir`), `app.info` `profile`/`profileDir`/`class`, the notify hint names `<class>.desktop` when the
   app wrote one. The app's own file is `PHPXE_APP_FILE` (`Desktop::AppFile`, `app.info` `file`; none in `run`), so it
   can start itself with a profile. xe-web runs one per wrapped site.
-- **Views** (tabs; `app.rs` region Views): `window.open(url, {bar: h})` packs the app's page as a bar over a `gtk::Stack` (`Win.views`, widget name = the window's label), and views are
+- **Views** (tabs; `ui::Views`, the GTK one in `app/gtk.rs` region Views): `window.open(url, {bar: h})` packs the app's page as a bar over a `gtk::Stack` (`Win.views`, widget name = the window's label), and views are
   plain `webkit2gtk::WebView`s in it (widget name = "view-N", `NEXT_VIEW`; made by `new_view` in the shared WebKit
   context `App.webkit`, taken from the first window's page since wry keeps its context private; no bridge, devtools only
   in dev). Commands `view.open/show/close/load/back/forward/reload/stop/zoom/move/list/devtools`, `window.setBar` (which also gives
@@ -127,7 +154,9 @@ manifest key.
   (`bar_of`). `shortcuts: [...]` → `parse_shortcuts` → `accelerator()` → `gtk::accelerator_parse`, kept in `Win.shortcuts`
   (an `Rc<RefCell>` the key-press handler reads, so `window.setShortcuts` replaces them), matched in the GTK window's
   key-press-event before the focused widget sees it → `window.shortcut {key}`. `view.newWindow` carries `kind`
-  (popup | link). e2e: "views" in tests/e2e/app.
+  (popup | link). On Windows (`app/win.rs`) a view is a hidden WebView2 child shown one at a time (`Inner.shown`),
+  its state for `view.list` kept from its events, its events told through `Entry.place` (the `Views` it's in now, so
+  `view.move` needs no bookkeeping either). e2e: "views" in tests/e2e/app.
 - **The tool installs itself** (`setup.rs`): `setup` copies the running file to ~/.local/bin (or /usr/local/bin,
   `--system`) by temp name + rename, `update` = `download()` (public URL, then `gh`: the repo is private) + `verify()`
   (.sha256) + the same install; no command from a file that isn't the installed one = `offer()` (tty prompt, else an rfd
@@ -135,11 +164,12 @@ manifest key.
   command + PATH lines, xe-market, xe-control and xe-widget (`install_app`; xe-widget's autostart stays the person's choice) checked against `market_keys` and pinned in xe-market's settings, `--dev` tools; keep it
   shellcheck-clean and its questions on /dev/tty). `runtime fetch` uses the same `download()`. `new` = `TEMPLATES` (hello,
   todo: examples/* via include_str!; `personalise()` swaps name/id/slug) + `composer install`.
-- **Dialogs** run on the UI thread: `gtk::FileChooserNative` (`App::file_dialog`) and `gtk::MessageDialog`
-  (`message_box`: `dialog.message` and `fatal`), never rfd's once the event loop runs: rfd hands them to a GTK thread of
-  its own and waits, but only tao's thread can run what it queued (the window froze for good). Before the loop (the
-  install offer) rfd's GTK thread keeps GTK's main context and tao panics, so those go through `install::ask` (a child
-  process of the same file, `--phpxe-dialog`); rfd is only for processes with no event loop.
+- **Dialogs** run on the UI thread (`ui::file_dialog`, `ui::message_box`: `dialog.*` and `fatal`). Linux:
+  `gtk::FileChooserNative` and `gtk::MessageDialog`, never rfd's once the event loop runs: rfd hands them to a GTK
+  thread of its own and waits, but only tao's thread can run what it queued (the window froze for good). Before the
+  loop (the install offer) rfd's GTK thread keeps GTK's main context and tao panics, so those go through `install::ask`
+  (a child process of the same file, `--phpxe-dialog`); rfd is only for processes with no event loop. Windows: rfd's
+  own dialogs (the system's, run on this thread, `set_parent` the window) are fine everywhere.
 - **Protect** (`build.protect` / `--protect`: none | strip | pack; `package::protect_code` + assets/protect.php run with
   the app's PHP): a staged copy, PHP stripped (`php_strip_whitespace`), pack = everything but the manifest and icon in
   `app/app.phar` (gz) + `phar`/`zlib` added to the packaged manifest's extensions. At run time `Places::packed()` sets
@@ -162,14 +192,18 @@ manifest key.
   import -window root out.png; kill %1'`. Never `rm -rf $HOME` in tests: point HOME at a temp folder.
 - **Console apps** (`kind` console, `console.rs`): the entry `require`d by `php -r` (works inside a phar) with the
   launcher `exec`ing into PHP (same pid: signals, tty, exit code are PHP's). Cargo feature `gui` (default) = tao, wry,
-  gtk, rfd, notify-rust, arboard, open + app.rs; `--no-default-features` = the console launcher (release asset
+  rfd, notify-rust, arboard, open, percent-encoding + app/ and tray/, with gtk + webkit2gtk on Linux and
+  webview2-com + windows + tray-icon on Windows (per-target dependency tables in Cargo.toml); `--no-default-features` =
+  the console launcher (release asset
   `phpxe-desktop-console-<os>-<arch>[.exe]` = `platform::release_asset`, `package::console_launcher`, env
   PHPXE_CONSOLE_LAUNCHER). GUI-only code is `#[cfg(feature = "gui")]`; check both builds (and the Windows console
   target). Launcher options are `--phpxe-*` (`launch::split_options`; window
   apps also take the bare ones). build.mode `script` = assets/script.php (its own unpack, version ranges and console
   install, kept in step with payload.rs, version.rs and install.rs) + a stored zip + the trailer.
-- **Background apps** (manifest `background`, `localApi`): `tray.rs` = our own StatusNotifierItem + com.canonical.dbusmenu
-  over gio (no tray crate: tray-icon/ksni added 1.3 MB); made even before org.kde.StatusNotifierWatcher exists
+- **Background apps** (manifest `background`, `localApi`): `tray/sni.rs` (Linux; `tray/win.rs` on Windows = the
+  tray-icon crate's notification-area icon with an Open/Quit menu, `shown()`/`seen()` always true; picked by
+  `cfg_attr(path)` in main.rs) = our own StatusNotifierItem + com.canonical.dbusmenu
+  over gio (no tray crate on Linux: tray-icon/ksni added 1.3 MB); made even before org.kde.StatusNotifierWatcher exists
   (at login the panel often starts after the apps; it registers whenever one appears, `Tray::shown()` = one has it now,
   `App::has_tray()`); started at login with no panel yet = no window for `TRAY_WAIT` (env PHPXE_TRAY_WAIT), then minimised, `PHPXE_NO_TRAY` off. D-Bus replies are tuples: build them with
   `Variant::tuple_from_iter` (a Rust tuple holding a Variant serialises as `(v)`). `Manifest::keeps_running()`, over which
@@ -189,4 +223,6 @@ manifest key.
   installed.json, `declared()` re-checks it), `site` (the rest of webview/: sign-ins, settings; `keep`), `other`
   (`keep`). Nothing clears while a version folder is `in_use`; paths never leave the cache folder. `info --json` apps
   carry `icon` (the installed hicolor file; the .ico on Windows), `running` and `fileFound`.
-- Keep the release launcher small (profile.release: opt-level s, lto, strip, panic abort); it's in every app.
+- Keep the release launcher small (profile.release: opt-level s, lto, strip, panic abort); it's in every app. On
+  Windows the window launcher is `windows_subsystem = "windows"` (main.rs): no console window for apps; the first
+  statement of main is `platform::attach_console()` so `phpxe-desktop.exe build …` from a prompt still prints there.

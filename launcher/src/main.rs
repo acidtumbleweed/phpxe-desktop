@@ -3,6 +3,9 @@
 
 // The console launcher (no `gui` feature) leaves the server and windows unused.
 #![cfg_attr(not(feature = "gui"), allow(dead_code, unused_variables))]
+// On Windows the GUI launcher is a windows-subsystem program: no console window flashes up for an app started from
+// the menu. Run from a command prompt it joins that console (`platform::attach_console`, the first thing main does).
+#![cfg_attr(all(windows, feature = "gui"), windows_subsystem = "windows")]
 
 #[cfg(feature = "gui")]
 mod app;
@@ -27,11 +30,14 @@ mod setup;
 mod sign;
 mod stop;
 #[cfg(feature = "gui")]
+#[cfg_attr(target_os = "linux", path = "tray/sni.rs")]
+#[cfg_attr(windows, path = "tray/win.rs")]
 mod tray;
 mod version;
 mod video;
 
 fn main() {
+    platform::attach_console();
     let args: Vec<String> = std::env::args().skip(1).collect();
     // A dialog asked for by this same program before its window opens (install::ask), in a process of its own.
     if let Some(code) = install::dialog_child(&args) {

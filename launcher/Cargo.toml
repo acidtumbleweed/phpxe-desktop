@@ -8,45 +8,62 @@ anyhow = "1.0.105"
 arboard = { version = "3.7.0", optional = true }
 dirs = "7.0.0"
 ed25519-dalek = "2"
-# The same GTK tao draws its windows with: file dialogs run on its thread (rfd's own GTK thread deadlocks there).
-gtk = { version = "0.19", optional = true }
 hex = "0.4.3"
 notify-rust = { version = "4.19.0", optional = true }
 open = { version = "5.4.5", optional = true }
 percent-encoding = { version = "2.3.2", optional = true }
 png = "0.18.1"
-rfd = { version = "0.18.0", default-features = false, features = ["gtk3"], optional = true }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 sha2 = "0.11.3"
 tao = { version = "0.38.0", optional = true }
 wry = { version = "0.58.2", features = ["devtools"], optional = true }
-# The page's own process (WebKitGTK, the one wry uses): the window restarts a page that hangs or crashes.
-webkit2gtk = { version = "3.1", features = ["v2_34"], optional = true }
 # Deflate only (pure Rust): every zip here is one we write; the C codecs (zstd, bzip2, lzma) need a C compiler per
 # target and add size.
 zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 
-# What each system has (platform.rs): process groups, uid checks and Unix sockets here; job objects, named
+# What each system has (platform/): process groups, uid checks and Unix sockets here; job objects, named
 # processes and a loopback port there.
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.191"
 
+# The windows on Linux are WebKitGTK (app/gtk.rs): the same GTK tao draws its windows with, so file dialogs run on its
+# thread (rfd's own GTK thread deadlocks there), and the webkit2gtk crate for the page's own process (the window
+# restarts a page that hangs or crashes).
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = { version = "0.19", optional = true }
+rfd = { version = "0.18.0", default-features = false, features = ["gtk3"], optional = true }
+webkit2gtk = { version = "3.1", features = ["v2_34"], optional = true }
+
+# The windows on Windows are WebView2 (app/win.rs): wry's own, plus the WebView2 COM interfaces wry doesn't wrap (key
+# shortcuts, favicons, full screen, process failures, response headers), the system's own dialogs (rfd), and a tray
+# icon (tray/win.rs).
 [target.'cfg(windows)'.dependencies]
+rfd = { version = "0.18.0", default-features = false, optional = true }
+tray-icon = { version = "0.29", default-features = false, optional = true }
+webview2-com = { version = "0.39", optional = true }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_UI_Input_KeyboardAndMouse"], optional = true }
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_Security_Cryptography",
+    "Win32_Storage_FileSystem",
     "Win32_System_Console",
     "Win32_System_JobObjects",
     "Win32_System_Threading",
+    "Win32_UI_Shell",
 ] }
 
 [features]
-# Windows (tao + wry + GTK). Without it (--no-default-features) = the console launcher: no GTK/WebKit, for console
-# apps (manifest "kind": "console"); `build` puts it in front of their payload.
+# Windows (tao + wry over the system's web view: WebKitGTK on Linux, WebView2 on Windows). Without it
+# (--no-default-features) = the console launcher: no web view at all, for console apps (manifest "kind": "console");
+# `build` puts it in front of their payload. A system's own dependencies are only taken on that system.
 default = ["gui"]
-gui = ["dep:arboard", "dep:gtk", "dep:notify-rust", "dep:open", "dep:percent-encoding", "dep:rfd", "dep:tao", "dep:webkit2gtk", "dep:wry"]
+gui = [
+    "dep:arboard", "dep:notify-rust", "dep:open", "dep:percent-encoding", "dep:rfd", "dep:tao", "dep:wry",
+    "dep:gtk", "dep:webkit2gtk",
+    "dep:tray-icon", "dep:webview2-com", "dep:windows",
+]
 
 [profile.release]
 opt-level = "s"

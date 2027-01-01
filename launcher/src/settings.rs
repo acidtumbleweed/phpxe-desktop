@@ -89,6 +89,7 @@ pub fn path() -> PathBuf {
 }
 
 /// The file's settings; none (or a file that isn't valid) = the defaults, so a broken file never stops an app.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn load() -> Settings {
     read(&path()).unwrap_or_default()
 }
@@ -163,6 +164,7 @@ pub fn plan(s: &Settings, sys: &System) -> Vec<Var> {
 }
 
 /// What an app started now would set: the plan minus the variables the environment already has.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn effective(s: &Settings, sys: &System) -> Vec<Var> {
     plan(s, sys).into_iter().filter(|v| std::env::var_os(&v.name).is_none()).collect()
 }
@@ -171,6 +173,7 @@ static APPLIED: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
 
 /// Sets them in this process (for its WebKit and the web processes WebKit starts). Only while it has no other threads
 /// (first thing in main).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn apply() {
     let vars = effective(&load(), &System::detect());
     for v in &vars {

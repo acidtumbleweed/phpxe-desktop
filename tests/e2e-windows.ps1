@@ -1,13 +1,15 @@
 <#
-End-to-end check of the console launcher on Windows (CI runs it on windows-latest with the PHP it downloads): the
-tool's own commands, a runtime packed from a php.exe, a console app made, built, run, installed (installed.json, the
-.cmd command), stopped and uninstalled, and the tool's own setup. Window apps wait for the Windows window layer.
+End-to-end check of the launcher on Windows (CI runs it on windows-latest with the PHP it downloads): the tool's own
+commands, a runtime packed from a php.exe, a console app made, built, run, installed (installed.json, the .cmd
+command), stopped and uninstalled, and the tool's own setup. With -Gui (the window launcher, built with the gui
+feature): a window app is built and started, its window and page checked, and it's stopped through the control channel.
 
-    tests\e2e-windows.ps1 -Launcher launcher\target\release\phpxe-desktop.exe -Php C:\php\php.exe
+    tests\e2e-windows.ps1 -Launcher launcher\target\release\phpxe-desktop.exe -Php C:\php\php.exe [-Gui launcher\target\gui\release\phpxe-desktop.exe]
 #>
 param(
     [Parameter(Mandatory = $true)][string]$Launcher,
-    [Parameter(Mandatory = $true)][string]$Php
+    [Parameter(Mandatory = $true)][string]$Php,
+    [string]$Gui = ''
 )
 $ErrorActionPreference = 'Continue'
 $script:passed = 0
@@ -72,6 +74,46 @@ $out = Run $exe @('list')
 Check 'the built app runs (list)' (($code -eq 0) -and ($out -match 'buy milk')) $out
 $out = Run $exe @('--phpxe-help')
 Check 'the launcher options of a console app' ($out -match 'phpxe') $out
+# endregion
+
+# region A window app (the GUI launcher): build, start, the window, the page, stop
+if ($Gui) {
+    $Gui = (Resolve-Path $Gui).Path
+    $out = Run $Gui @('version')
+    Check 'the window launcher runs from a console' (($code -eq 0) -and ($out -match 'phpxe-desktop \d+\.\d+\.\d+') -and ($out -notmatch 'console launcher')) $out
+    $out = Run $Gui @('doctor')
+    Check 'doctor finds WebView2' ($out -match 'ok WebView2 \d') $out
+
+    $sapp = Join-Path $work 'smoke'
+    New-Item -ItemType Directory -Force -Path (Join-Path $sapp 'public') | Out-Null
+    $manifest = '{ "id": "com.example.smoke", "name": "Smoke", "version": "0.1.0", "docroot": "public", "entry": "public/index.php", "window": { "width": 640, "height": 400 }, "build": { "mode": "bundled" } }'
+    Set-Content -Path (Join-Path $sapp 'phpxe-desktop.json') -Value $manifest -Encoding ascii
+    $page = '<!doctype html><html><head><title>Smoke OK</title></head><body><h1>Smoke</h1><p><?= PHP_VERSION ?></p></body></html>'
+    Set-Content -Path (Join-Path $sapp 'public\index.php') -Value $page -Encoding ascii
+    $out = Run $Gui @('build', $sapp, '--runtime', 'e2e-win')
+    $sexe = Get-ChildItem (Join-Path $sapp 'dist') -Filter *.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+    Check 'build makes a window app' (($code -eq 0) -and ($null -ne $sexe)) $out
+
+    $run = Join-Path $env:LOCALAPPDATA 'phpxe-desktop\run'
+    $before = @(Get-ChildItem $run -Filter *.control -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+    $p = Start-Process -FilePath $sexe.FullName -PassThru
+    # The window shows once the page has started arriving, and its title follows the page's <title>.
+    $title = ''
+    for ($i = 0; $i -lt 60 -and $title -ne 'Smoke OK'; $i++) {
+        Start-Sleep -Milliseconds 500
+        if ($p.HasExited) { break }
+        $p.Refresh()
+        $title = $p.MainWindowTitle
+    }
+    Check 'the window app shows its window' ((-not $p.HasExited) -and ($title -ne '')) "title='$title' exited=$($p.HasExited) code=$($p.ExitCode)"
+    Check 'the window shows the page' ($title -eq 'Smoke OK') "title='$title'"
+    $control = Get-ChildItem $run -Filter *.control -ErrorAction SilentlyContinue | Where-Object { ($before -notcontains $_.FullName) -and ((Get-Content $_.FullName) -contains "$($p.Id)") } | Select-Object -First 1
+    Check 'the app writes its control file' ($null -ne $control) ((Get-ChildItem $run -ErrorAction SilentlyContinue | Out-String))
+    $out = Run $Launcher @('stop', 'com.example.smoke')
+    Check 'stop asks it to quit' ($out -match 'stopped \(1 asked') $out
+    $ended = $p.WaitForExit(15000)
+    Check 'the window app ends on app.quit' ($ended -and ($p.ExitCode -eq 0)) "ended=$ended code=$($p.ExitCode)"
+}
 # endregion
 
 # region Install, stop, uninstall

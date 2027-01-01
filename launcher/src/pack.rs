@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// Libraries every glibc Linux has: never copied (a copied libc breaks more than it fixes).
+#[cfg(unix)]
 const SYSTEM_LIBS: &[&str] = &[
     "linux-vdso", "ld-linux", "libc.so", "libm.so", "libpthread.so", "libdl.so", "librt.so", "libresolv.so", "libutil.so",
     "libnsl.so", "libanl.so", "libBrokenLocale.so", "libmvec.so", "libgcc_s.so", "libstdc++.so",

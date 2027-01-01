@@ -5,8 +5,9 @@ Desktop apps built with [phpxe](https://github.com/acidtumbleweed/phpxe) (and an
 windows, each filled by the app's pages, and reaches the OS (files, dialogs, notifications, clipboard, windows) from
 PHP and from JavaScript.
 
-Linux first (Ubuntu 22.04+ and anything with WebKitGTK 4.1). Windows is under way: the tool and console apps build
-and run there (see "Windows" below); app windows come next. macOS after that.
+Linux first (Ubuntu 22.04+ and anything with WebKitGTK 4.1). Windows is under way: the tool, console apps and app
+windows (WebView2) build and run there (see "Windows" below); the installer and downloadable PHP runtimes come next.
+macOS after that.
 
 **Install** (everything, from nothing: the libraries for app windows, the `phpxe-desktop` command on your PATH, and
 [xe-market](https://github.com/acidtumbleweed/xe-market) to install apps with, and
@@ -661,15 +662,24 @@ doctor` checks it all.
 
 ### Windows
 
-What works today: the console launcher (`cargo build --release --no-default-features`, or from Linux with
-`rustup target add x86_64-pc-windows-gnu`, `gcc-mingw-w64-x86-64` and `--target x86_64-pc-windows-gnu`) runs as the tool
-and as console apps. `runtime pack C:\php\php.exe` packs a PHP for Windows (php.exe, the DLLs beside it, the
-`php_*.dll` extensions its ini loads); `build` makes `dist\<command>.exe`; `--phpxe-install` puts the app in
-`%LOCALAPPDATA%\phpxe-desktop\apps\<id>`, a `<command>.cmd` in `%LOCALAPPDATA%\phpxe-desktop\bin` and a Start Menu
-entry; `setup` installs the tool the same way and puts that `bin` folder on your PATH. Apps and PHP talk over a
-loopback TCP port with a key in `%LOCALAPPDATA%\phpxe-desktop\run` instead of a Unix socket. Not there yet: app
-windows (WebView2), the tray, file types, a Windows installer and Windows PHP runtimes to download. CI runs the
-console launcher end to end on Windows (`tests/e2e-windows.ps1`).
+What works today: the launcher builds on Windows (`cargo build --release` with the MSVC toolchain; the console
+launcher with `--no-default-features`, also from Linux with `rustup target add x86_64-pc-windows-gnu`,
+`gcc-mingw-w64-x86-64` and `--target x86_64-pc-windows-gnu`) and runs as the tool, as console apps and as window apps.
+App windows are WebView2 (Microsoft Edge's engine, part of Windows 11 and of Windows 10 with Edge; `doctor` shows its
+version): the same pages, bridge, dialogs (the system's own), notifications, clipboard, views (tabs) and shortcuts as on
+Linux, with these differences: pop-ups keep their opener but `view.newWindow` says `popup` only when the page asked for
+a size or position (else `link`); `thirdPartyCookies` does nothing (WebView2 allows them); a page that stops answering is
+reloaded (WebView2 has no call to end a page's process); the tray icon is the notification area's (a left click opens,
+the menu has Open and Quit; "needs attention" only changes the tooltip); notifications show under Windows PowerShell's
+name until apps get an id of their own. The window launcher is a windows-subsystem program (no console flashes up for
+an app); run from a command prompt it writes to that prompt. `runtime pack C:\php\php.exe` packs a PHP for Windows
+(php.exe, the DLLs beside it, the `php_*.dll` extensions its ini loads); `build` makes `dist\<command>.exe`;
+`--phpxe-install` puts the app in `%LOCALAPPDATA%\phpxe-desktop\apps\<id>`, a `<command>.cmd` in
+`%LOCALAPPDATA%\phpxe-desktop\bin` and a Start Menu entry; `setup` installs the tool the same way and puts that `bin`
+folder on your PATH. Apps and PHP talk over a loopback TCP port with a key in `%LOCALAPPDATA%\phpxe-desktop\run`
+instead of a Unix socket. Not there yet: file types, a Windows installer, Windows PHP runtimes to download, release
+files. CI builds both launchers on Windows and runs them end to end (`tests/e2e-windows.ps1`: console apps, and a
+window app started, checked and stopped).
 
 ## Layout
 
@@ -684,13 +694,13 @@ console launcher end to end on Windows (`tests/e2e-windows.ps1`).
 | `launcher/src/sign.rs` | Signing keys, `.sig` files, verifying. |
 | `launcher/src/runtime.rs`, `pack.rs`, `version.rs` | Bundled and system PHPs, the runtime config, packing, version ranges. |
 | `launcher/src/server.rs`, `assets/router.php` | PHP's server, the token, mounts, the front controller. |
-| `launcher/src/app.rs`, `assets/bridge.js` | Windows, `window.phpxe`, the control socket for PHP, dialogs, notifications, clipboard. |
+| `launcher/src/app/mod.rs`, `assets/bridge.js` | Windows, `window.phpxe`, the control channel for PHP, notifications, clipboard; `app/gtk.rs` (WebKitGTK) and `app/win.rs` (WebView2) are the web view, views, dialogs and shortcuts on each system. |
 | `launcher/src/install.rs` | `--install` / `--uninstall`. |
 | `launcher/src/platform/` | Where Linux and Windows differ: the control channel, processes, private files, shortcuts. |
-| `launcher/src/tray.rs`, `autostart.rs` | The tray icon (StatusNotifierItem + dbusmenu over gio), starting at login. |
+| `launcher/src/tray/`, `autostart.rs` | The tray icon (`sni.rs`: StatusNotifierItem + dbusmenu over gio; `win.rs`: the notification area), starting at login. |
 | `php/src/Desktop.php`, `LocalApi.php` | The PHP library (composer `acidtumbleweed/phpxe-desktop`); calling another app's local API. |
 | `examples/hello` | The template (`new`), a phpxe app. |
 | `examples/todo` | The guide's tutorial app: a to-do list (SQLite, forms, dialogs, a file save). |
 | `examples/xepress` | xepress as a desktop app. |
 | `guide/` | The guide as an xepress content pack (`guide/README.md` says how to import it). |
-| `tests/e2e.sh`, `tests/e2e/app` | End-to-end tests (Linux); `tests/e2e-windows.ps1` the console launcher on Windows. |
+| `tests/e2e.sh`, `tests/e2e/app` | End-to-end tests (Linux); `tests/e2e-windows.ps1` both launchers on Windows. |

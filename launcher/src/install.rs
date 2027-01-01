@@ -49,6 +49,7 @@ struct Places2 {
     bin: PathBuf,
     applications: PathBuf,
     icons: PathBuf,
+    #[cfg_attr(windows, allow(dead_code))]
     mime: PathBuf,
 }
 
@@ -480,6 +481,7 @@ fn path_has(dir: &Path) -> bool {
 }
 
 /// A path for a .desktop Exec line: quoted, with the characters the spec reserves escaped.
+#[cfg(any(unix, test))]
 pub fn exec_quote(p: &Path) -> String {
     let s = p.to_string_lossy();
     let mut out = String::from("\"");
@@ -502,6 +504,7 @@ fn xml_escape(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
+#[cfg(unix)]
 pub fn png_size(p: &Path) -> Option<(u32, u32)> {
     let b = fs::read(p).ok()?;
     if b.len() < 24 || &b[1..4] != b"PNG" {

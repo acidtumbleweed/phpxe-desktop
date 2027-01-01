@@ -16,7 +16,9 @@ use std::time::Duration;
 use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, STILL_ACTIVE};
 use windows_sys::Win32::Security::Cryptography::{BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom};
 use windows_sys::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
-use windows_sys::Win32::System::Console::SetConsoleCtrlHandler;
+use windows_sys::Win32::System::Console::{
+    ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetConsoleCtrlHandler, SetStdHandle,
+};
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
     SetInformationJobObject,
@@ -476,3 +478,64 @@ fn square_icon(rgba: &[u8], w: usize, h: usize, max: usize) -> (Vec<u8>, usize) 
 }
 
 // endregion
+
+/// `keep_log`: the launcher's stdout (`out`) and/or stderr (`err`) go to `f` from now on. Rust asks for the standard
+/// handles at every write, so `SetStdHandle` is enough for its own output (WebView2's processes log for themselves).
+pub fn redirect_output(f: &fs::File, out: bool, err: bool) {
+    let h = f.as_raw_handle() as HANDLE;
+    // SAFETY: plain Win32 calls with a handle this process owns; the file stays open (the caller keeps it).
+    unsafe {
+        if out {
+            SetStdHandle(STD_OUTPUT_HANDLE, h);
+        }
+        if err {
+            SetStdHandle(STD_ERROR_HANDLE, h);
+        }
+    }
+}
+
+/// Windows writes a crash of the window process to its own event log and Windows Error Reporting; nothing to add.
+pub fn crash_notes() {}
+
+/// The GUI launcher is a windows-subsystem program (no console window of its own flashes up for an app), so run from
+/// a command prompt its output would vanish: when the standard handles are empty, it joins the parent's console
+/// (`AttachConsole`) and opens it as stdin/stdout/stderr. Started from the menu or Explorer there's no parent
+/// console and nothing changes (`keep_log` takes the output of installed apps to a file).
+pub fn attach_console() {
+    use windows_sys::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Storage::FileSystem::{CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING};
+    // SAFETY: plain Win32 calls; the names are NUL-terminated wide strings that live through the call.
+    unsafe {
+        let empty = |h: HANDLE| h.is_null() || h == INVALID_HANDLE_VALUE;
+        if !empty(GetStdHandle(STD_OUTPUT_HANDLE)) || !empty(GetStdHandle(STD_ERROR_HANDLE)) {
+            return;
+        }
+        if AttachConsole(ATTACH_PARENT_PROCESS) == 0 {
+            return;
+        }
+        let open = |name: &str, access: u32| {
+            let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+            CreateFileW(wide.as_ptr(), access, FILE_SHARE_READ | FILE_SHARE_WRITE, std::ptr::null(), OPEN_EXISTING, 0, std::ptr::null_mut())
+        };
+        let out = open("CONOUT$", GENERIC_READ | GENERIC_WRITE);
+        if !empty(out) {
+            SetStdHandle(STD_OUTPUT_HANDLE, out);
+            SetStdHandle(STD_ERROR_HANDLE, out);
+        }
+        let input = open("CONIN$", GENERIC_READ | GENERIC_WRITE);
+        if !empty(input) {
+            SetStdHandle(STD_INPUT_HANDLE, input);
+        }
+    }
+}
+
+/// What the taskbar groups the windows by and the Start Menu entry is matched with: the application user model id,
+/// set before any window exists (`app/win.rs` `prepare`).
+pub fn app_user_model_id(id: &str) {
+    use windows_sys::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
+    let wide: Vec<u16> = id.encode_utf16().chain(std::iter::once(0)).collect();
+    // SAFETY: a NUL-terminated wide string that lives through the call.
+    unsafe {
+        SetCurrentProcessExplicitAppUserModelID(wide.as_ptr());
+    }
+}
