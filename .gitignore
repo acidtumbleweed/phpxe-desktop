@@ -4,3 +4,5 @@
 /examples/*/dist/
 /examples/xepress/app/
 /dist/
+/vendor/
+/composer.lock
