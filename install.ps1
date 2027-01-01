@@ -181,18 +181,27 @@ function Install-PhpxeDesktop {
     Bold '2. phpxe-desktop'
     $asset = "phpxe-desktop-windows-$arch.exe"
     $shown = if ($tag) { $tag } else { 'the latest release' }
-    Note "Downloading $asset ($shown)..."
-    $file = Fetch $repo $asset $tag
-    $sum = if ($file) { Fetch $repo "$asset.sha256" $tag } else { $null }
-    if (-not $file -or -not $sum) { Fail "Couldn't download $asset from github.com/$repo." }
-    if (-not (Test-Sha256 $file $sum)) { Fail "The download doesn't match its checksum: not installing it." }
-    $setupArgs = @('setup')
-    if ($System) { $setupArgs += '--system' }
-    $code = Run $file $setupArgs
-    if ($code -ne 0) { Fail "phpxe-desktop's setup didn't finish (code $code)." }
     $script:bin = if ($System) { Join-Path $env:ProgramFiles 'phpxe-desktop\bin' } else { Join-Path $env:LOCALAPPDATA 'phpxe-desktop\bin' }
     $script:pxd = Join-Path $bin 'phpxe-desktop.exe'
-    if (-not (Test-Path $pxd)) { Fail "phpxe-desktop isn't at $pxd after its setup." }
+    $setupArgs = @('setup')
+    if ($System) { $setupArgs += '--system' }
+    $sum = Fetch $repo "$asset.sha256" $tag
+    if (-not $sum) { Fail "Couldn't download $asset.sha256 from github.com/$repo." }
+    if ((Test-Path $pxd) -and (Test-Sha256 $pxd $sum)) {
+        # That release's very file is in place (put there by hand, or by an earlier run): nothing to download or
+        # swap. Its own setup still checks the PATH and the Start Menu entry, without replacing the file (an antivirus
+        # holding a freshly written copy fails that swap, and there was nothing to swap).
+        $code = Run $pxd $setupArgs
+        if ($code -ne 0) { Fail "phpxe-desktop's setup didn't finish (code $code)." }
+    } else {
+        Note "Downloading $asset ($shown)..."
+        $file = Fetch $repo $asset $tag
+        if (-not $file) { Fail "Couldn't download $asset from github.com/$repo." }
+        if (-not (Test-Sha256 $file $sum)) { Fail "The download doesn't match its checksum: not installing it." }
+        $code = Run $file $setupArgs
+        if ($code -ne 0) { Fail "phpxe-desktop's setup didn't finish (code $code)." }
+        if (-not (Test-Path $pxd)) { Fail "phpxe-desktop isn't at $pxd after its setup." }
+    }
     # setup put the folder on the user's PATH for new terminals; this one gets it now.
     if (($env:Path -split ';') -notcontains $bin) { $env:Path = "$bin;$env:Path" }
 }

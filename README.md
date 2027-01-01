@@ -70,8 +70,9 @@ updates phpxe-desktop, xe-market, xe-control and xe-widget. A downloaded `phpxe-
 `& ([scriptblock]::Create((irm …/install.ps1))) -Dev`, or save it and run `.\install.ps1 -Dev`): (1) the **WebView2
 runtime** app windows draw with (part of Windows 11 and of Windows 10 with Edge; when it's missing, Microsoft's
 Evergreen bootstrapper installs it), (2) **phpxe-desktop** (`phpxe-desktop-windows-x86_64.exe`, sha256-checked,
-`setup` into `%LOCALAPPDATA%\phpxe-desktop\bin`, on your PATH from the next terminal; `-System` = Program Files, from
-an administrator's PowerShell), (3) **xe-market, xe-control and xe-widget**, signature-checked against the same keys
+`setup` into `%LOCALAPPDATA%\phpxe-desktop\bin`, on your PATH from the next terminal; not downloaded or swapped when
+the file there already is that release's, its `setup` only checks the PATH and Start Menu then; `-System` = Program
+Files, from an administrator's PowerShell), (3) **xe-market, xe-control and xe-widget**, signature-checked against the same keys
 and added to the Start Menu (one without a Windows release yet is skipped: run it again later), (4) with `-Dev` (or
 yes when asked): Git, Rust and the Visual Studio Build Tools through winget, a static PHP from the runtimes index for
 `phpxe-desktop run` (`runtime fetch` + `runtime add`) and Composer from getcomposer.org as `composer.cmd` beside the
