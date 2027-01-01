@@ -131,10 +131,21 @@ function Test-Sha256([string]$File, [string]$SumFile) {
     return ($want -eq $have)
 }
 
+# A program's output, stdout and stderr together, as lines of text; its exit code is left in $LASTEXITCODE. Under
+# $ErrorActionPreference Stop, a line a program writes to stderr (phpxe-desktop's "Downloading ..." progress) would end
+# the script as an error the moment 2>&1 turned it into an error record: in this function it's a line like any other.
+function Lines([string]$Exe, [string[]]$Arguments) {
+    $ErrorActionPreference = 'Continue'
+    $lines = @(& $Exe @Arguments 2>&1 | ForEach-Object { if ($_ -is [System.Management.Automation.ErrorRecord]) { "$($_.Exception.Message)" } else { "$_" } })
+    return ,$lines
+}
+
 # Runs a program, shows its output indented, and gives back its exit code.
 function Run([string]$Exe, [string[]]$Arguments) {
-    & $Exe @Arguments 2>&1 | ForEach-Object { Note "$_" }
-    return $LASTEXITCODE
+    $lines = Lines $Exe $Arguments
+    $code = $LASTEXITCODE
+    foreach ($l in $lines) { Note $l }
+    return $code
 }
 
 function Install-WebView2 {
@@ -236,7 +247,7 @@ function Install-Apps {
 function Install-Winget([string]$Id, [string]$Label, [string[]]$Extra = @()) {
     $args = @('install', '--id', $Id, '--exact', '--silent', '--accept-package-agreements', '--accept-source-agreements') + $Extra
     Note "Installing $Label (winget install $Id)..."
-    & winget @args 2>&1 | Out-Null
+    Lines 'winget' $args | Out-Null
     switch ($LASTEXITCODE) {
         0 { Note "$Label is here." }
         -1978335189 { Note "$Label was already here." }  # APPINSTALLER_CLI_ERROR_UPDATE_NOT_APPLICABLE: nothing to do
@@ -258,7 +269,7 @@ function Install-DevTools {
         Install-Winget 'Rustlang.Rustup' 'Rust (rustup)'
     }
     # PHP to run apps while making them: a static one from the runtimes index, registered for `phpxe-desktop run`.
-    $out = & $pxd runtime list 2>&1 | Out-String
+    $out = (Lines $pxd @('runtime', 'list')) -join "`n"
     if ($out -match 'PHP \d') {
         Note 'PHP for running apps: phpxe-desktop has a runtime already.'
     } else {
@@ -268,11 +279,12 @@ function Install-DevTools {
     }
     $store = Join-Path $env:APPDATA 'phpxe-desktop\runtimes'
     $php = Get-ChildItem -Path $store -Filter php.exe -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($php -and -not (& $pxd runtime list 2>&1 | Out-String) -match 'default') {
+    # Registered for `phpxe-desktop run` (the store alone is for bundling). -not binds before -match: compare first.
+    if ($php -and (((Lines $pxd @('runtime', 'list')) -join "`n") -notmatch 'default')) {
         Run $pxd @('runtime', 'add', $php.FullName) | Out-Null
     }
     if (Get-Command composer -ErrorAction SilentlyContinue) {
-        Note "Composer is here: $(composer --version 2>$null | Select-Object -First 1)"
+        Note "Composer is here: $((Lines 'composer' @('--version')) | Select-Object -First 1)"
     } elseif ($php) {
         $installer = Join-Path $work 'composer-setup.php'
         $expected = ''
@@ -282,7 +294,7 @@ function Install-DevTools {
         } catch { }
         $actual = if (Test-Path $installer) { (Get-FileHash -Path $installer -Algorithm SHA384).Hash.ToLowerInvariant() } else { '' }
         if ($expected -and $actual -eq $expected) {
-            & $php.FullName $installer --quiet --install-dir="$bin" --filename=composer 2>&1 | Out-Null
+            Lines $php.FullName @($installer, '--quiet', "--install-dir=$bin", '--filename=composer') | Out-Null
             # composer.phar runs through the same PHP from a .cmd shim beside the other commands.
             $shim = "@echo off`r`n`"$($php.FullName)`" `"$bin\composer`" %*`r`n"
             [IO.File]::WriteAllText((Join-Path $bin 'composer.cmd'), $shim)
@@ -319,7 +331,7 @@ function Main {
     }
 
     Bold 'Done.'
-    $v = & $pxd version 2>&1 | Select-Object -First 1
+    $v = (Lines $pxd @('version')) | Select-Object -First 1
     Note "phpxe-desktop: $v"
     if (-not $NoMarket -and (Test-Path (Join-Path $bin 'xe-market.cmd'))) {
         Note 'Open xe-market from the Start Menu (or run xe-market) to install apps.'
