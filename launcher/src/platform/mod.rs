@@ -108,9 +108,10 @@ mod tests {
         assert_eq!(backslash_head("php tests/run.php", &dir), "php tests/run.php", "no slash in the command word");
         assert_eq!(backslash_head("vendor/bin/missing x", &dir), "vendor/bin/missing x", "not there: left alone");
         assert_eq!(backslash_head("\"vendor/bin/phpxe\" x", &dir), "\"vendor/bin/phpxe\" x", "quoted: left alone");
-        let c = project_command("php -v", &dir, Some(std::path::Path::new("/opt/php/bin")));
+        let php_dir = dir.join("phpbin"); // absolute on both systems (a Unix path isn't, on Windows)
+        let c = project_command("php -v", &dir, Some(&php_dir));
         let path = c.get_envs().find(|(k, _)| *k == "PATH").and_then(|(_, v)| v).map(|v| v.to_string_lossy().to_string()).unwrap_or_default();
-        assert!(path.starts_with("/opt/php/bin"), "{path}");
+        assert!(path.starts_with(&*php_dir.to_string_lossy()), "{path}");
         assert!(project_command("php -v", &dir, Some(std::path::Path::new("php"))).get_envs().next().is_none(), "a bare name isn't a folder");
         let _ = std::fs::remove_dir_all(&dir);
     }
