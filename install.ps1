@@ -287,10 +287,13 @@ function Install-DevTools {
         Note "Composer is here: $((Lines 'composer' @('--version')) | Select-Object -First 1)"
     } elseif ($php) {
         $installer = Join-Path $work 'composer-setup.php'
+        $sigFile = Join-Path $work 'installer.sig'
         $expected = ''
         try {
-            $expected = (Invoke-WebRequest -Uri 'https://composer.github.io/installer.sig' -UseBasicParsing).Content.Trim()
+            # Both to files: Invoke-WebRequest's .Content is bytes, not text, for a file served as anything but text.
+            Invoke-WebRequest -Uri 'https://composer.github.io/installer.sig' -OutFile $sigFile -UseBasicParsing
             Invoke-WebRequest -Uri 'https://getcomposer.org/installer' -OutFile $installer -UseBasicParsing
+            $expected = ([IO.File]::ReadAllText($sigFile)).Trim().ToLowerInvariant()
         } catch { }
         $actual = if (Test-Path $installer) { (Get-FileHash -Path $installer -Algorithm SHA384).Hash.ToLowerInvariant() } else { '' }
         if ($expected -and $actual -eq $expected) {

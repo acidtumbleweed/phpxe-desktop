@@ -76,7 +76,10 @@ and added to the Start Menu (one without a Windows release yet is skipped: run i
 yes when asked): Git, Rust and the Visual Studio Build Tools through winget, a static PHP from the runtimes index for
 `phpxe-desktop run` (`runtime fetch` + `runtime add`) and Composer from getcomposer.org as `composer.cmd` beside the
 commands. `-NoMarket`, `-NoControl`, `-NoWidget`, `-NoDeps` (no WebView2 or winget installs), `-Version v0.5.34`,
-`-Yes` as on Linux.
+`-Yes` as on Linux. Other apps come through xe-market. A `<name>-windows-x86_64.exe` you download yourself (a browser,
+`Invoke-WebRequest`) carries Windows' mark of the web, and Windows 11's Smart App Control refuses an unsigned program
+that has it ("An Application Control policy has blocked this file"): `Unblock-File` it first (the installer does that
+with every file it downloads; xe-market writes its downloads without the mark), then run it and it offers to install.
 
 ## How it works
 
