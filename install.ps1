@@ -210,7 +210,7 @@ function Install-App([string]$Label, [string]$From, [string]$Prefix) {
         if (-not $sig) { Fail "$Label's signature couldn't be downloaded: not installing it." }
         $verified = $false
         foreach ($key in $marketKeys) {
-            & $pxd verify $file --public $key *> $null
+            Lines $pxd @('verify', $file, '--public', $key) | Out-Null
             if ($LASTEXITCODE -eq 0) { $verified = $true; break }
         }
         if (-not $verified) { Fail "$Label's download isn't signed by its publisher's keys: not installing it." }
