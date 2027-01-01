@@ -639,6 +639,10 @@ impl App {
             wb = wb.with_window_icon(Icon::from_rgba(rgba.clone(), *w, *h).ok());
         }
         let window = wb.build(target).context("the window")?;
+        // A size the screen can't hold (a 900-pixel-high window on a laptop scaled to 150%) is cut to the room there is.
+        if !(first && (cfg.fullscreen || cfg.maximized)) {
+            ui::fit_to_screen(&window);
+        }
         let id = window.id();
         let key = crate::server::token();
         let bridge = BRIDGE
@@ -1265,8 +1269,34 @@ fn load_png(path: &Path) -> Option<(Vec<u8>, u32, u32)> {
     Some((rgba, info.width, info.height))
 }
 
+/// Where a window (`x, y, w, h`, frame included) goes so that it's whole inside `area` (`left, top, right, bottom`: a
+/// screen without its taskbar): never larger than the area, moved only as far as needed. None when it already fits.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn fit_rect(win: (i32, i32, i32, i32), area: (i32, i32, i32, i32)) -> Option<(i32, i32, i32, i32)> {
+    let (x, y, w, h) = win;
+    let (left, top, right, bottom) = area;
+    if right <= left || bottom <= top {
+        return None;
+    }
+    let (w2, h2) = (w.min(right - left), h.min(bottom - top));
+    let x2 = x.min(right - w2).max(left);
+    let y2 = y.min(bottom - h2).max(top);
+    ((x2, y2, w2, h2) != win).then_some((x2, y2, w2, h2))
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn windows_are_cut_to_the_screen() {
+        let area = (0, 0, 1280, 672); // 1280x720 with a 48-pixel taskbar
+        assert_eq!(fit_rect((100, 50, 800, 600), area), None);
+        assert_eq!(fit_rect((190, 0, 900, 800), area), Some((190, 0, 900, 672)), "too tall: cut, not moved sideways");
+        assert_eq!(fit_rect((600, 300, 800, 500), area), Some((480, 172, 800, 500)), "hanging off: moved back in");
+        assert_eq!(fit_rect((-20, -10, 2000, 500), area), Some((0, 0, 1280, 500)));
+        assert_eq!(fit_rect((1400, 100, 400, 300), (1280, 0, 3200, 1040)), None, "a second screen has its own area");
+        assert_eq!(fit_rect((0, 0, 10, 10), (5, 5, 5, 5)), None, "no area known");
+    }
+
     use super::*;
 
     #[test]

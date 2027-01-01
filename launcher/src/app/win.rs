@@ -260,6 +260,28 @@ pub fn add_bar(page: &Page, _window: &Window, _label: &str, h: f64) -> Result<Vi
     Ok(Views::new(page.ctx.clone(), page.view.clone()))
 }
 
+/// Windows makes a window the size it's asked for, taskbar or not: one larger than its screen's work area (the
+/// screen without the taskbar; a laptop at 150% has some 700 pixels of height) had its lower edge under the taskbar.
+/// Cut to that area and moved inside it, before it's shown.
+pub fn fit_to_screen(window: &Window) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow};
+    let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+    // SAFETY: the handle is this live window's, and `info` is a MONITORINFO with its size set.
+    let known = unsafe { GetMonitorInfoW(MonitorFromWindow(HWND(window.hwnd() as _), MONITOR_DEFAULTTONEAREST), &mut info).as_bool() };
+    let Ok(at) = window.outer_position() else { return };
+    if !known {
+        return;
+    }
+    let (outer, inner) = (window.outer_size(), window.inner_size());
+    let area = (info.rcWork.left, info.rcWork.top, info.rcWork.right, info.rcWork.bottom);
+    let Some((x, y, w, h)) = super::fit_rect((at.x, at.y, outer.width as i32, outer.height as i32), area) else { return };
+    // The frame (title bar, borders) stays what it is: the page's part takes the cut.
+    let frame = (outer.width.saturating_sub(inner.width), outer.height.saturating_sub(inner.height));
+    window.set_inner_size(PhysicalSize::new((w as u32).saturating_sub(frame.0).max(1), (h as u32).saturating_sub(frame.1).max(1)));
+    window.set_outer_position(PhysicalPosition::new(x, y));
+}
+
 /// Windows keeps a window below or above the others by itself once tao asked at creation: nothing to do again.
 pub fn keep_layer(_window: &Window, _layer: &str) {}
 

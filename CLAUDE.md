@@ -116,7 +116,7 @@ manifest key.
   Fullscreen` (the core makes the window full screen and hides the bar), WindowCloseRequested = `ViewAsk::Close`);
   a hung page (the `"0"` script unanswered for HUNG_FOR) is reloaded (no call ends a page's process); pop-ups keep
   their opener through wry's `NewWindowResponse::Create` with a view made in the opener's environment (`kind` popup
-  only with a size/position, else link); `thirdPartyCookies` is a no-op; `keep_layer` nothing (tao asked at creation). **Desktop windows** (`window.open` option `desktop` =
+  only with a size/position, else link); `thirdPartyCookies` is a no-op; `keep_layer` nothing (tao asked at creation). `fit_to_screen` (after a window is built, not for a maximised/full-screen first window): Windows gives a window the size asked for even when its screen's work area (`GetMonitorInfoW` `rcWork`: without the taskbar) is smaller, so it's cut to it and moved inside (`fit_rect`, in the core, tested); GTK's is a no-op (window managers do it). **Desktop windows** (`window.open` option `desktop` =
   frameless + transparent + layer below + all workspaces + skip taskbar/pager + unfocused, each also alone; `Win.desktop`):
   no manifest min size, the layer asked again 400 ms after showing (openbox loses it otherwise), `show()`/`target()`
   prefer the app's own window over them; `window.move/bounds/drag/setLayer`, event `window.moved` (logical px);

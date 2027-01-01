@@ -176,6 +176,9 @@ pub fn build_page(shared: &mut Shared, window: &Window, p: PageParams, configure
     Ok((Page(webview), views))
 }
 
+/// Window managers place a new window on the screen and cut it to the room there is themselves: nothing to do.
+pub fn fit_to_screen(_window: &Window) {}
+
 /// Keeps a window below or above the others. Asked for while the window is being shown, the layer can reach the
 /// window manager before it manages the window and be lost (openbox): it's asked again once it has had time to.
 pub fn keep_layer(window: &Window, layer: &str) {
