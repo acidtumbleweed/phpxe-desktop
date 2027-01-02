@@ -50,6 +50,10 @@ Check 'info names the Windows target' ($info.target -eq 'x86_64-windows') $out
 Check 'info has no video packages to install' ($info.video.lacking.Count -eq 0) $out
 
 $out = Run $Launcher @('doctor')
+$ptyOut = Run $Launcher @('pty', '--cols', '80', '--rows', '24', '--', 'cmd.exe', '/c', 'echo pty-ok')
+Check 'pty runs a program in a pseudo-console' (($code -eq 0) -and ($ptyOut -match 'pty-ok')) $ptyOut
+$ptyOut = Run $Launcher @('pty', '--', 'cmd.exe', '/c', 'exit 7')
+Check 'pty ends with the program''s exit code' ($code -eq 7) "code=$code $ptyOut"
 Check 'doctor runs' ($out -match 'phpxe-desktop') $out
 # endregion
 

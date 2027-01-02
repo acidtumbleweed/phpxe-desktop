@@ -115,6 +115,7 @@ pub fn main(args: Vec<String>) -> Result<()> {
         ["sign", rest @ ..] => sign_cmd(rest)?,
         ["verify", rest @ ..] => verify_cmd(rest)?,
         ["doctor", rest @ ..] => doctor(rest)?,
+        ["pty", rest @ ..] => pty(rest)?,
         ["settings", rest @ ..] => crate::settings::command(rest)?,
         ["info", rest @ ..] => info(rest)?,
         ["cache", rest @ ..] => {
@@ -1105,4 +1106,29 @@ mod tests {
         assert!(parse(&["--runtime", "--sign"], &[]).is_err(), "--runtime needs a value");
         assert!(parse(&["-o"], &[]).is_err());
     }
+}
+
+/// `pty [--cols N] [--rows N] [--size FILE] -- program [arguments]`: runs a program in a pseudo-terminal, what it
+/// prints on this command's output and this command's input as its keys (a terminal inside an app: xe-developer's).
+/// FILE holds "cols rows" and is read again a few times a second: writing it resizes the terminal. Windows only
+/// (ConPTY); Linux has script(1) and stty for the same.
+fn pty(args: &[&str]) -> Result<()> {
+    let (mut cols, mut rows, mut size) = (100u16, 30u16, None);
+    let mut i = 0;
+    while i < args.len() && args[i] != "--" {
+        let value = args.get(i + 1).copied().with_context(|| format!("{} needs a value", args[i]))?;
+        match args[i] {
+            "--cols" => cols = value.parse().context("--cols takes a number")?,
+            "--rows" => rows = value.parse().context("--rows takes a number")?,
+            "--size" => size = Some(std::path::PathBuf::from(value)),
+            other => bail!("pty doesn't know {other}"),
+        }
+        i += 2;
+    }
+    let program: Vec<String> = args.iter().skip(i + 1).map(|s| s.to_string()).collect();
+    if program.is_empty() {
+        bail!("usage: phpxe-desktop pty [--cols N] [--rows N] [--size FILE] -- program [arguments]");
+    }
+    let code = crate::platform::pty(cols.clamp(2, 1000), rows.clamp(2, 1000), size.as_deref(), &program)?;
+    std::process::exit(code);
 }

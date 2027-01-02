@@ -276,6 +276,11 @@ pub fn fit_to_screen(window: &Window) {
     let (outer, inner) = (window.outer_size(), window.inner_size());
     let area = (info.rcWork.left, info.rcWork.top, info.rcWork.right, info.rcWork.bottom);
     let Some((x, y, w, h)) = super::fit_rect((at.x, at.y, outer.width as i32, outer.height as i32), area) else { return };
+    // (In logs/launcher.log: what a window that still looks wrong was measured as.)
+    eprintln!(
+        "window fit: {}x{} at {},{} cut to {w}x{h} at {x},{y} (work area {},{} to {},{}, scale {})",
+        outer.width, outer.height, at.x, at.y, area.0, area.1, area.2, area.3, window.scale_factor()
+    );
     // The frame (title bar, borders) stays what it is: the page's part takes the cut.
     let frame = (outer.width.saturating_sub(inner.width), outer.height.saturating_sub(inner.height));
     window.set_inner_size(PhysicalSize::new((w as u32).saturating_sub(frame.0).max(1), (h as u32).saturating_sub(frame.1).max(1)));

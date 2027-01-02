@@ -764,3 +764,186 @@ pub fn app_user_model_id(id: &str) {
         SetCurrentProcessExplicitAppUserModelID(wide.as_ptr());
     }
 }
+
+/// One argument as CreateProcess's command line wants it (the rules CommandLineToArgvW reads by).
+fn command_line_argument(a: &str) -> String {
+    if !a.is_empty() && !a.contains([' ', '\t', '"']) {
+        return a.to_string();
+    }
+    let mut out = String::from("\"");
+    let mut slashes = 0;
+    for c in a.chars() {
+        match c {
+            '\\' => slashes += 1,
+            '"' => {
+                out.push_str(&"\\".repeat(slashes * 2 + 1));
+                slashes = 0;
+                out.push('"');
+                continue;
+            }
+            _ => {
+                out.push_str(&"\\".repeat(slashes));
+                slashes = 0;
+            }
+        }
+        if c != '\\' {
+            out.push(c);
+        }
+    }
+    out.push_str(&"\\".repeat(slashes * 2));
+    out.push('"');
+    out
+}
+
+/// "cols rows" as the size file says it.
+fn pty_size(text: &str) -> Option<(u16, u16)> {
+    let mut parts = text.split_whitespace().map(|p| p.parse::<u16>().ok());
+    match (parts.next()??, parts.next()??) {
+        (c, r) if (2..=1000).contains(&c) && (2..=1000).contains(&r) => Some((c, r)),
+        _ => None,
+    }
+}
+
+/// Runs `program` in a pseudo-console (ConPTY): what it prints comes out of this process's output as terminal
+/// text, this process's input is what's typed, and `size` (a file holding "cols rows", read again a few times a
+/// second) resizes it. Returns the program's exit code.
+pub fn pty(cols: u16, rows: u16, size: Option<&Path>, program: &[String]) -> Result<i32> {
+    use std::os::windows::io::FromRawHandle;
+    use windows_sys::Win32::System::Console::{COORD, ClosePseudoConsole, CreatePseudoConsole, HPCON, ResizePseudoConsole};
+    use windows_sys::Win32::System::Pipes::CreatePipe;
+    use windows_sys::Win32::System::Threading::{
+        CreateProcessW, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess, INFINITE, InitializeProcThreadAttributeList,
+        PROCESS_INFORMATION, STARTF_USESTDHANDLES, STARTUPINFOEXW, UpdateProcThreadAttribute, WaitForSingleObject,
+    };
+    const PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE: usize = 0x0002_0016;
+    let line = program.iter().map(|a| command_line_argument(a)).collect::<Vec<_>>().join(" ");
+    let mut wide: Vec<u16> = line.encode_utf16().chain(std::iter::once(0)).collect();
+    // SAFETY: plain Win32 calls with buffers and handles that live through them; each handle is closed once.
+    unsafe {
+        let (mut in_read, mut in_write, mut out_read, mut out_write): (HANDLE, HANDLE, HANDLE, HANDLE) =
+            (std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
+        if CreatePipe(&mut in_read, &mut in_write, std::ptr::null(), 0) == 0 || CreatePipe(&mut out_read, &mut out_write, std::ptr::null(), 0) == 0 {
+            bail!("can't make the terminal's pipes: {}", io::Error::last_os_error());
+        }
+        let mut console: HPCON = std::mem::zeroed();
+        let status = CreatePseudoConsole(COORD { X: cols as i16, Y: rows as i16 }, in_read, out_write, 0, &mut console);
+        if status != 0 {
+            bail!("this Windows has no pseudo-console (it needs Windows 10 1809 or newer): {status:#x}");
+        }
+        // The pseudo-console holds its own copies of these ends.
+        CloseHandle(in_read);
+        CloseHandle(out_write);
+
+        let mut bytes = 0usize;
+        InitializeProcThreadAttributeList(std::ptr::null_mut(), 1, 0, &mut bytes);
+        let mut list = vec![0u8; bytes];
+        let mut start: STARTUPINFOEXW = std::mem::zeroed();
+        start.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
+        // Without this the program would write to this process's own (redirected) output instead of the console.
+        start.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+        start.lpAttributeList = list.as_mut_ptr() as _;
+        if InitializeProcThreadAttributeList(start.lpAttributeList, 1, 0, &mut bytes) == 0
+            || UpdateProcThreadAttribute(start.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, console as _, std::mem::size_of::<HPCON>(), std::ptr::null_mut(), std::ptr::null())
+                == 0
+        {
+            let e = io::Error::last_os_error();
+            ClosePseudoConsole(console);
+            bail!("can't set the terminal up: {e}");
+        }
+        let mut made: PROCESS_INFORMATION = std::mem::zeroed();
+        let ok = CreateProcessW(
+            std::ptr::null(),
+            wide.as_mut_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+            EXTENDED_STARTUPINFO_PRESENT,
+            std::ptr::null(),
+            std::ptr::null(),
+            &start.StartupInfo,
+            &mut made,
+        );
+        let failed = io::Error::last_os_error();
+        DeleteProcThreadAttributeList(start.lpAttributeList);
+        if ok == 0 {
+            ClosePseudoConsole(console);
+            bail!("can't start {}: {failed}", program[0]);
+        }
+        CloseHandle(made.hThread);
+
+        // What it prints, as it comes.
+        let mut from_console = fs::File::from_raw_handle(out_read as _);
+        let printing = std::thread::spawn(move || {
+            let mut out = io::stdout();
+            let mut buf = [0u8; 16384];
+            while let Ok(n) = from_console.read(&mut buf) {
+                if n == 0 || out.write_all(&buf[..n]).is_err() {
+                    break;
+                }
+                let _ = out.flush();
+            }
+        });
+        // What's typed.
+        let mut to_console = fs::File::from_raw_handle(in_write as _);
+        std::thread::spawn(move || {
+            let mut input = io::stdin();
+            let mut buf = [0u8; 4096];
+            while let Ok(n) = input.read(&mut buf) {
+                if n == 0 || to_console.write_all(&buf[..n]).is_err() {
+                    break;
+                }
+            }
+            // Input ending doesn't end the program: the pipe stays open until it does.
+            std::thread::park();
+        });
+        // Its size, whenever the file says another.
+        let handle = console as usize;
+        let closed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let over = closed.clone();
+        if let Some(file) = size.map(Path::to_path_buf) {
+            std::thread::spawn(move || {
+                let mut now = (cols, rows);
+                loop {
+                    std::thread::sleep(Duration::from_millis(150));
+                    if let Some(wanted) = fs::read_to_string(&file).ok().as_deref().and_then(pty_size) {
+                        if wanted != now && !over.load(std::sync::atomic::Ordering::SeqCst) {
+                            now = wanted;
+                            ResizePseudoConsole(handle as HPCON, COORD { X: wanted.0 as i16, Y: wanted.1 as i16 });
+                        }
+                    }
+                }
+            });
+        }
+        WaitForSingleObject(made.hProcess, INFINITE);
+        let mut code = 0u32;
+        GetExitCodeProcess(made.hProcess, &mut code);
+        CloseHandle(made.hProcess);
+        closed.store(true, std::sync::atomic::Ordering::SeqCst);
+        // Closing the console sends what's left of its output and ends the printing thread's read.
+        ClosePseudoConsole(console);
+        let _ = printing.join();
+        Ok(code as i32)
+    }
+}
+
+#[cfg(test)]
+mod pty_tests {
+    use super::*;
+
+    #[test]
+    fn arguments_are_quoted_for_a_command_line() {
+        assert_eq!(command_line_argument("powershell.exe"), "powershell.exe");
+        assert_eq!(command_line_argument("C:\\Program Files\\x.exe"), "\"C:\\Program Files\\x.exe\"");
+        assert_eq!(command_line_argument("say \"hi\""), "\"say \\\"hi\\\"\"");
+        assert_eq!(command_line_argument("C:\\dir with space\\"), "\"C:\\dir with space\\\\\"");
+        assert_eq!(command_line_argument(""), "\"\"");
+    }
+
+    #[test]
+    fn the_size_file_says_columns_then_rows() {
+        assert_eq!(pty_size("120 40\n"), Some((120, 40)));
+        assert_eq!(pty_size("120"), None);
+        assert_eq!(pty_size("0 40"), None);
+        assert_eq!(pty_size("x y"), None);
+    }
+}
