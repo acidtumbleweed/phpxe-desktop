@@ -807,7 +807,13 @@ fn pty_size(text: &str) -> Option<(u16, u16)> {
 /// Runs `program` in a pseudo-console (ConPTY): what it prints comes out of this process's output as terminal
 /// text, this process's input is what's typed, and `size` (a file holding "cols rows", read again a few times a
 /// second) resizes it. Returns the program's exit code.
-pub fn pty(cols: u16, rows: u16, size: Option<&Path>, program: &[String]) -> Result<i32> {
+pub fn pty(cols: u16, rows: u16, size: Option<&Path>, out: Option<&Path>, program: &[String]) -> Result<i32> {
+    // The output: this process's, or a file written in append mode (each write lands at its end, so whoever reads
+    // it may cut its front off meanwhile).
+    let mut sink: Box<dyn Write + Send> = match out {
+        Some(p) => Box::new(fs::OpenOptions::new().create(true).append(true).open(p).with_context(|| format!("can't write {}", p.display()))?),
+        None => Box::new(io::stdout()),
+    };
     use std::os::windows::io::FromRawHandle;
     use windows_sys::Win32::System::Console::{COORD, ClosePseudoConsole, CreatePseudoConsole, HPCON, ResizePseudoConsole};
     use windows_sys::Win32::System::Pipes::CreatePipe;
@@ -874,13 +880,12 @@ pub fn pty(cols: u16, rows: u16, size: Option<&Path>, program: &[String]) -> Res
         // What it prints, as it comes.
         let mut from_console = fs::File::from_raw_handle(out_read as _);
         let printing = std::thread::spawn(move || {
-            let mut out = io::stdout();
             let mut buf = [0u8; 16384];
             while let Ok(n) = from_console.read(&mut buf) {
-                if n == 0 || out.write_all(&buf[..n]).is_err() {
+                if n == 0 || sink.write_all(&buf[..n]).is_err() {
                     break;
                 }
-                let _ = out.flush();
+                let _ = sink.flush();
             }
         });
         // What's typed.

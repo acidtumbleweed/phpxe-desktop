@@ -279,6 +279,6 @@ extern "C" fn crashed(sig: libc::c_int, _: *mut libc::siginfo_t, _: *mut libc::c
 pub fn attach_console() {}
 
 /// A program in a pseudo-terminal (Windows: ConPTY). Here script(1) gives one, and stty sizes it.
-pub fn pty(_cols: u16, _rows: u16, _size: Option<&Path>, _program: &[String]) -> Result<i32> {
+pub fn pty(_cols: u16, _rows: u16, _size: Option<&Path>, _out: Option<&Path>, _program: &[String]) -> Result<i32> {
     anyhow::bail!("pty is for Windows: on Linux, script(1) runs a program in a pseudo-terminal")
 }

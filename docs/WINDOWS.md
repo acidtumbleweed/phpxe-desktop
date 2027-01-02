@@ -75,8 +75,8 @@ builds) on the one under **`%APPDATA%`**. Security software treats each `php.exe
   one slow request held up the whole app. The launcher starts one PHP server per worker (`php.workers`, 4 unless the
   manifest says otherwise) and a front door on the window's port that hands each connection to the least busy one
   (releases after 0.5.36). Task Manager shows that many `php.exe` per app; `PHPXE_SERVER_POOL=0` goes back to one.
-- **A terminal inside an app.** `phpxe-desktop pty [--cols N] [--rows N] [--size FILE] -- program` runs a program in a
-  pseudo-console (ConPTY, Windows 10 1809 or newer): its output is terminal text on the command's output, the
+- **A terminal inside an app.** `phpxe-desktop pty [--cols N] [--rows N] [--size FILE] [--out FILE] -- program` runs a program in a
+  pseudo-console (ConPTY, Windows 10 1809 or newer): its output is terminal text on the command's output (or appended to `--out`'s file), the
   command's input is what's typed, and writing "cols rows" to FILE resizes it. xe-developer's terminal uses it.
 - **No php on the PATH.** The installer registers a PHP with phpxe-desktop instead of putting one on the PATH (see
   "Making apps").

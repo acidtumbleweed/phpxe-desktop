@@ -52,6 +52,9 @@ Check 'info has no video packages to install' ($info.video.lacking.Count -eq 0) 
 $out = Run $Launcher @('doctor')
 $ptyOut = Run $Launcher @('pty', '--cols', '80', '--rows', '24', '--', 'cmd.exe', '/c', 'echo pty-ok')
 Check 'pty runs a program in a pseudo-console' (($code -eq 0) -and ($ptyOut -match 'pty-ok')) $ptyOut
+$ptyFile = Join-Path $work 'pty.out'
+$null = Run $Launcher @('pty', '--out', $ptyFile, '--', 'cmd.exe', '/c', 'echo to-file')
+Check 'pty --out appends what the program prints to a file' ((Test-Path $ptyFile) -and ((Get-Content $ptyFile -Raw) -match 'to-file')) ''
 $ptyOut = Run $Launcher @('pty', '--', 'cmd.exe', '/c', 'exit 7')
 Check 'pty ends with the program''s exit code' ($code -eq 7) "code=$code $ptyOut"
 Check 'doctor runs' ($out -match 'phpxe-desktop') $out
