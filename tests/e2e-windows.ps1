@@ -87,7 +87,7 @@ if ($Gui) {
 
     $sapp = Join-Path $work 'smoke'
     New-Item -ItemType Directory -Force -Path (Join-Path $sapp 'public') | Out-Null
-    $manifest = '{ "id": "com.example.smoke", "name": "Smoke", "version": "0.1.0", "docroot": "public", "entry": "public/index.php", "window": { "width": 640, "height": 400 }, "build": { "mode": "bundled" }, "install": { "types": [{ "mime": "application/x-smoke", "glob": "*.smoke", "comment": "Smoke file" }], "openUrl": "/open?file={path}" } }'
+    $manifest = '{ "id": "com.example.smoke", "name": "Smoke", "version": "0.1.0", "docroot": "public", "entry": "public/index.php", "window": { "width": 640, "height": 4000 }, "build": { "mode": "bundled" }, "install": { "types": [{ "mime": "application/x-smoke", "glob": "*.smoke", "comment": "Smoke file" }], "openUrl": "/open?file={path}" } }'
     Set-Content -Path (Join-Path $sapp 'phpxe-desktop.json') -Value $manifest -Encoding ascii
     $page = '<!doctype html><html><head><title>Smoke OK</title></head><body><h1>Smoke</h1><p><?= PHP_VERSION ?></p></body></html>'
     Set-Content -Path (Join-Path $sapp 'public\index.php') -Value $page -Encoding ascii
@@ -108,12 +108,55 @@ if ($Gui) {
     }
     Check 'the window app shows its window' ((-not $p.HasExited) -and ($title -ne '')) "title='$title' exited=$($p.HasExited) code=$($p.ExitCode)"
     Check 'the window shows the page' ($title -eq 'Smoke OK') "title='$title'"
+    # The manifest asks for 4000 pixels of height: the window is cut to the screen's work area (above the taskbar).
+    Add-Type -AssemblyName System.Windows.Forms
+    Add-Type -Namespace Pxd -Name Win -MemberDefinition '[StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; } [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);'
+    $rect = New-Object Pxd.Win+RECT
+    $p.Refresh()
+    [void][Pxd.Win]::GetWindowRect($p.MainWindowHandle, [ref]$rect)
+    $area = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+    $fits = ($rect.Bottom -gt $rect.Top) -and ($rect.Top -ge $area.Top - 12) -and ($rect.Bottom -le $area.Bottom + 12)
+    Check 'a window taller than the screen is cut to the work area' $fits "window $($rect.Left),$($rect.Top) to $($rect.Right),$($rect.Bottom); work area $($area.Left),$($area.Top) to $($area.Right),$($area.Bottom)"
     $control = Get-ChildItem $run -Filter *.control -ErrorAction SilentlyContinue | Where-Object { ($before -notcontains $_.FullName) -and ((Get-Content $_.FullName) -contains "$($p.Id)") } | Select-Object -First 1
     Check 'the app writes its control file' ($null -ne $control) ((Get-ChildItem $run -ErrorAction SilentlyContinue | Out-String))
     $out = Run $Launcher @('stop', 'com.example.smoke')
     Check 'stop asks it to quit' ($out -match 'stopped \(1 asked') $out
     $ended = $p.WaitForExit(15000)
     Check 'the window app ends on app.quit' ($ended -and ($p.ExitCode -eq 0)) "ended=$ended code=$($p.ExitCode)"
+
+    # The hand-over: an app file whose launcher is older than the installed command runs through that command.
+    $hbin = Join-Path $env:LOCALAPPDATA 'phpxe-desktop\bin'
+    $hcmd = Join-Path $hbin 'phpxe-desktop.exe'
+    $hadCmd = Test-Path $hcmd
+    if (-not $hadCmd) {
+        New-Item -ItemType Directory -Force -Path $hbin | Out-Null
+        Copy-Item $Gui $hcmd
+    }
+    $ver = ((Run $Gui @('version')) -replace '(?s).*?phpxe-desktop (\d+)\.(\d+)\.\d+.*', '$1.$2.0')
+    $env:PHPXE_HANDOVER_OWN = $ver
+    $p = Start-Process -FilePath $sexe.FullName -PassThru
+    $child = $null
+    for ($i = 0; $i -lt 60 -and $null -eq $child; $i++) {
+        Start-Sleep -Milliseconds 500
+        $child = Get-CimInstance Win32_Process -Filter "ParentProcessId = $($p.Id)" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -match '--phpxe-run-file' } | Select-Object -First 1
+        if ($p.HasExited) { break }
+    }
+    Remove-Item Env:PHPXE_HANDOVER_OWN
+    Check 'an app file with an older launcher runs through the installed command' ($null -ne $child) "own=$ver exited=$($p.HasExited) children: $((Get-CimInstance Win32_Process -Filter "ParentProcessId = $($p.Id)" -ErrorAction SilentlyContinue | ForEach-Object { $_.CommandLine }) -join ' | ')"
+    $htitle = ''
+    if ($null -ne $child) {
+        $cp = Get-Process -Id $child.ProcessId -ErrorAction SilentlyContinue
+        for ($i = 0; $i -lt 60 -and $htitle -ne 'Smoke OK' -and $null -ne $cp; $i++) {
+            Start-Sleep -Milliseconds 500
+            $cp.Refresh()
+            $htitle = $cp.MainWindowTitle
+        }
+    }
+    Check 'the handed-over app shows its window' ($htitle -eq 'Smoke OK') "title='$htitle'"
+    $out = Run $Launcher @('stop', 'com.example.smoke')
+    $ended = $p.WaitForExit(15000)
+    Check 'the handed-over app ends with its window' $ended "ended=$ended"
+    if (-not $hadCmd) { Remove-Item $hcmd -Force -ErrorAction SilentlyContinue }
 
     # Installing a window app registers its file types with this user's classes; uninstalling takes them back.
     $out = Run $sexe.FullName @('--install')

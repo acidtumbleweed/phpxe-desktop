@@ -486,6 +486,10 @@ impl App {
         if let Some(w) = self.windows.get_mut(&window) {
             if w.waiting {
                 w.waiting = false;
+                // Once more before it shows: the screen's scale or work area may have settled since it was made.
+                if !w.window.is_maximized() && w.window.fullscreen().is_none() {
+                    ui::fit_to_screen(&w.window);
+                }
                 w.window.set_visible(true);
                 ui::keep_layer(&w.window, &w.layer);
                 if w.focus_when_shown {

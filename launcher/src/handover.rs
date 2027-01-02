@@ -55,7 +55,10 @@ pub fn maybe(exe: &Path, args: &[String]) {
     if std::env::var_os("PHPXE_HANDED_OVER").is_some() || std::env::var("PHPXE_NO_HANDOVER").is_ok_and(|v| v == "1") {
         return;
     }
-    let own = env!("CARGO_PKG_VERSION");
+    // PHPXE_HANDOVER_OWN: the version this file's launcher counts as (tests: there's no older launcher to build an
+    // app with). It only ever leads to the installed command, which is trusted either way.
+    let stated = std::env::var("PHPXE_HANDOVER_OWN").ok();
+    let own = stated.as_deref().unwrap_or(env!("CARGO_PKG_VERSION"));
     for cmd in candidates() {
         if !cmd.is_file() || !trusted(&cmd) || std::fs::canonicalize(&cmd).ok() == std::fs::canonicalize(exe).ok() {
             continue;
