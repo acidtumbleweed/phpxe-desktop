@@ -2039,7 +2039,7 @@ dependencies = [
 
 [[package]]
 name = "phpxe-desktop"
-version = "0.5.37"
+version = "0.5.38"
 dependencies = [
  "anyhow",
  "arboard",
